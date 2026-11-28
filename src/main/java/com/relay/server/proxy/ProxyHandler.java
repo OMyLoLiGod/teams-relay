@@ -130,9 +130,9 @@ public class ProxyHandler {
         String from = trimSlash(rh.getRewriteFrom());
 
         if (Boolean.TRUE.equals(rh.getRewriteLocation()) && from != null) {
-            String location = headers.getFirst(HttpHeaders.LOCATION);
-            if (location != null && location.startsWith(from)) {
-                headers.set(HttpHeaders.LOCATION, proxyBase + location.substring(from.length()));
+            String rewritten = rewriteLocation(headers.getFirst(HttpHeaders.LOCATION), from, proxyBase);
+            if (rewritten != null) {
+                headers.set(HttpHeaders.LOCATION, rewritten);
             }
         }
 
@@ -212,6 +212,38 @@ public class ProxyHandler {
             }
             out.writeBytes(b);
         }).map(ByteArrayOutputStream::toByteArray);
+    }
+
+    /**
+     * 把 Location 改写为代理地址；不属于该路由 base-url 的地址返回 null（保持原样）。
+     * <ul>
+     *   <li>绝对地址：以 base-url 开头，且后面紧跟 / ? # 或结束（避免 https://a.com 匹配 https://a.com.cn）</li>
+     *   <li>以 / 开头的相对地址：在 base-url 的路径之下（base-url 无路径时全部算）</li>
+     *   <li>不以 / 开头的相对地址（如 "page2"）不需要改写，客户端按当前代理地址解析即可</li>
+     * </ul>
+     */
+    static String rewriteLocation(String location, String from, String proxyBase) {
+        if (location == null || location.isEmpty()) {
+            return null;
+        }
+        if (location.regionMatches(true, 0, from, 0, from.length())) {
+            String rest = location.substring(from.length());
+            return isBoundary(rest) ? proxyBase + rest : null;
+        }
+        if (location.startsWith("/") && !location.startsWith("//")) {
+            String basePath = trimSlash(URI.create(from).getRawPath());
+            if (basePath == null) {
+                return proxyBase + location;
+            }
+            if (location.startsWith(basePath) && isBoundary(location.substring(basePath.length()))) {
+                return proxyBase + location.substring(basePath.length());
+            }
+        }
+        return null;
+    }
+
+    private static boolean isBoundary(String rest) {
+        return rest.isEmpty() || rest.startsWith("/") || rest.startsWith("?") || rest.startsWith("#");
     }
 
     /** 把响应体里的上游绝对地址替换成代理地址（同时处理 JSON 中转义的 \/ 形式）。 */

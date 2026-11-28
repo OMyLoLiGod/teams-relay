@@ -67,9 +67,9 @@ relay:
           - /exit
           - /safeExit
           - /quietDown/**
-        rewrite-location: true      # Location 头改成代理地址
+        rewrite-location: true      # 重定向的 Location 头改成代理地址（默认 true；只改写指向本平台的地址，见 docs/api-forwarding.md 第 8 节）
         rewrite-body-urls: true     # JSON 里的 url 字段改成代理地址
-        response-timeout: 60s
+        response-timeout: 60s       # 等响应头的时间 + 传输中两次收到数据的最大间隔（不是下载总时长）
         max-request-body: 1MB
         max-concurrent: 4
 
