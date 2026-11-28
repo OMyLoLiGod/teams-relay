@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Linux 部署包：target/relay-<version>-server.tar.gz
+  解压到 botuser 的 home 即得到 ~/relay（tar xzf ... -C ~）。
+  脚本固定为 0755 + LF 换行，不依赖构建机器的文件系统（Windows 上构建也一样）。
+  只放示例文件（*.example*），不会覆盖已有的 server.yml / server.env / certs，所以升级时直接解压覆盖即可。
+-->
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.2.0 https://maven.apache.org/xsd/assembly-2.2.0.xsd">
+    <id>server</id>
+    <formats>
+        <format>tar.gz</format>
+    </formats>
+    <includeBaseDirectory>true</includeBaseDirectory>
+    <baseDirectory>relay</baseDirectory>
+
+    <files>
+        <file>
+            <source>${project.build.directory}/${project.build.finalName}.jar</source>
+            <destName>relay.jar</destName>
+            <fileMode>0644</fileMode>
+        </file>
+        <file>
+            <source>bin/relayctl.sh</source>
+            <outputDirectory>bin</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+        <file>
+            <source>bin/server.sh</source>
+            <outputDirectory>bin</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+        <file>
+            <source>config/server.example.yml</source>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+        <file>
+            <source>deploy/linux/server.env.example</source>
+            <fileMode>0600</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+        <file>
+            <source>deploy/linux/relay-server.service</source>
+            <outputDirectory>deploy</outputDirectory>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+    </files>
+
+    <fileSets>
+        <fileSet>
+            <directory>docs</directory>
+            <outputDirectory>docs</outputDirectory>
+            <includes>
+                <include>teams-alert-api.md</include>
+                <include>api-forwarding.md</include>
+                <include>mtls.md</include>
+            </includes>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </fileSet>
+        <fileSet>
+            <directory>.</directory>
+            <outputDirectory>.</outputDirectory>
+            <includes>
+                <include>README.md</include>
+            </includes>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </fileSet>
+    </fileSets>
+</assembly>

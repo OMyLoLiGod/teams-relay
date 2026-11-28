@@ -1,0 +1,13 @@
+target/
+certs/
+*.p12
+*.key
+passwords.env
+server.env
+agent.env
+logs/
+*.log
+.idea/
+*.iml
+.vscode/
+.DS_Store

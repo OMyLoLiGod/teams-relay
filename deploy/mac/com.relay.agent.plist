@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ~/Library/LaunchAgents/com.relay.agent.plist
+  用 LaunchAgent（用户级）而不是 LaunchDaemon：OneDrive 目录和登录会话都属于当前用户。
+
+  把下面所有 /Users/me 换成你的家目录，JAVA_HOME 路径换成：/usr/libexec/java_home -v 21
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.relay.agent.plist
+    launchctl kickstart -k gui/$(id -u)/com.relay.agent     # 重启
+    launchctl bootout gui/$(id -u)/com.relay.agent           # 停止并卸载
+    tail -f ~/relay/logs/relay-agent.log
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.relay.agent</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <!-- caffeinate -i：agent 运行期间阻止系统空闲休眠（合盖仍会休眠） -->
+        <string>/usr/bin/caffeinate</string>
+        <string>-i</string>
+        <string>/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java</string>
+        <string>-Xms64m</string>
+        <string>-Xmx256m</string>
+        <string>-jar</string>
+        <string>/Users/me/relay/relay.jar</string>
+        <string>agent</string>
+        <string>--spring.config.additional-location=file:/Users/me/relay/agent.yml</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/me/relay</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- 来自 certs/passwords.env。本文件请 chmod 600 -->
+        <key>AGENT_P12_PASSWORD</key>
+        <string>change-me</string>
+        <key>TRUSTSTORE_PASSWORD</key>
+        <string>change-me</string>
+        <!-- 只在 upstream-tls.enabled: true 且用自己的 truststore 时需要；用 JDK cacerts 时可以删掉 -->
+        <key>CORP_TRUST_PASSWORD</key>
+        <string>change-me</string>
+        <key>CONTRAST_AUTH_HEADER</key>
+        <string>change-me</string>
+        <key>CONTRAST_API_KEY</key>
+        <string>change-me</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- 进程退出就自动拉起（包括崩溃） -->
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!-- 应用日志写在 agent.yml 的 logging.file.name；这里只接 JVM 启动阶段的输出 -->
+    <key>StandardOutPath</key>
+    <string>/Users/me/relay/logs/launchd.out</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/me/relay/logs/launchd.err</string>
+</dict>
+</plist>

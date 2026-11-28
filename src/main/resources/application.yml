@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: relay
+  main:
+    banner-mode: off
+  threads:
+    virtual:
+      # Spring 自己的任务执行器/调度器使用虚拟线程（JDK 21）
+      enabled: true
+
+logging:
+  level:
+    root: INFO
+    relay.audit: INFO
+    # Netty 在对端异常断开时会打很多 DEBUG/WARN，这里收敛一下
+    io.netty: WARN
+    reactor.netty: WARN

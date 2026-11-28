@@ -1,0 +1,4 @@
+# 统一使用 LF：.sh / .env 在 Linux、Mac 上遇到 CRLF 会直接出错
+* text=auto eol=lf
+*.jar binary
+*.p12 binary

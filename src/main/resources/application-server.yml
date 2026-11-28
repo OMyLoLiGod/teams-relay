@@ -1,0 +1,19 @@
+# server（Linux）默认配置。部署时用 --spring.config.additional-location 覆盖，见 config/server.example.yml
+server:
+  # 只给本机服务调用；Docker 里的服务需要时改成 docker bridge 地址
+  address: 127.0.0.1
+  port: 8080
+
+spring:
+  web:
+    error:
+      # 400/403/429 时把原因返回给调用方（Boot 4 的 WebFlux 用 spring.web.error.*）
+      include-message: always
+
+relay:
+  server:
+    agent-listener:
+      host: 0.0.0.0
+      port: 8443
+      path: /agent
+      allowed-cn: relay-agent

@@ -1,0 +1,28 @@
+# 【可选，默认不使用】日常用 ~/relay/bin/server.sh 启停即可。
+# 只有想要"开机自启 + 崩溃自动拉起"时才需要它，而且需要 root 安装：
+#   cp relay-server.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now relay-server
+#   journalctl -u relay-server -f
+# 和 bin/server.sh 二选一，不要两种方式同时管理同一个进程。
+# 下面的 /home/botuser/relay 和 java 路径请按实际情况修改（java 路径：su - botuser 后执行 readlink -f "$(command -v java)"）。
+[Unit]
+Description=relay server (Teams messages + security platform API gateway via Mac agent)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=botuser
+WorkingDirectory=/home/botuser/relay
+# 密码和调用方令牌摘要（chmod 600），配置文件里用 ${VAR} 引用；和 bin/server.sh 读的是同一个文件
+EnvironmentFile=/home/botuser/relay/server.env
+ExecStart=/usr/bin/java -Xms64m -Xmx256m -jar /home/botuser/relay/relay.jar server \
+    --spring.config.additional-location=file:/home/botuser/relay/server.yml
+# SIGTERM -> Spring 优雅关闭
+SuccessExitStatus=143
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

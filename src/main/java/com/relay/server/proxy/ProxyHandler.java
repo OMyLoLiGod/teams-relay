@@ -1,0 +1,248 @@
+package com.relay.server.proxy;
+
+import com.relay.protocol.Frame;
+import com.relay.protocol.FrameHeader;
+import com.relay.protocol.FrameType;
+import com.relay.server.CallerAuthFilter;
+import com.relay.server.ServerProperties;
+import com.relay.server.ServerProperties.Caller;
+import com.relay.server.agent.AgentHub;
+import com.relay.server.agent.AgentSession;
+import com.relay.server.agent.RelayExceptions.AgentErrorException;
+import com.relay.server.agent.RelayExceptions.AgentUnavailableException;
+import com.relay.server.agent.ServerStream;
+import com.relay.transport.Chunks;
+import com.relay.transport.Headers;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.BodyInserters;
+import org.springframework.web.reactive.function.server.ServerRequest;
+import org.springframework.web.reactive.function.server.ServerResponse;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
+
+/**
+ * 调用方：  {METHOD} http://127.0.0.1:8080/proxy/{route}/{path}?{query}
+ * 转发为：  agent 上 relay.agent.routes.{route}.base-url + /{path}?{query}
+ * 状态码、响应头、响应体原样返回。转发链路自身的错误返回 JSON：{"error": ..., "message": ...}
+ */
+@Slf4j
+@Component
+@Profile("server")
+@RequiredArgsConstructor
+public class ProxyHandler {
+
+    private static final Logger audit = LoggerFactory.getLogger("relay.audit");
+    private static final Pattern ROUTE_NAME = Pattern.compile("[A-Za-z0-9_-]{1,64}");
+    private static final String PREFIX = "/proxy/";
+
+    private final AgentHub hub;
+    private final ServerProperties props;
+
+    public Mono<ServerResponse> handle(ServerRequest request) {
+        Caller caller = request.exchange().getAttribute(CallerAuthFilter.CALLER_ATTR);
+        URI uri = request.uri();
+        String rest = uri.getRawPath().substring(PREFIX.length());
+        int slash = rest.indexOf('/');
+        String route = slash < 0 ? rest : rest.substring(0, slash);
+        String path = slash < 0 ? "/" : rest.substring(slash);
+        String method = request.method().name();
+
+        if (!ROUTE_NAME.matcher(route).matches()) {
+            return error(404, "unknown_route", "invalid route name");
+        }
+        if (caller == null || !caller.allowsRoute(route)) {
+            audit.info("DENY caller={} route={} {} {} reason=caller-not-allowed", name(caller), route, method, path);
+            return error(403, "forbidden", "caller is not allowed to use route '" + route + "'");
+        }
+        AgentSession session = hub.active().orElse(null);
+        if (session == null) {
+            return error(503, "agent_unavailable", "Mac agent is not connected");
+        }
+
+        String id = UUID.randomUUID().toString();
+        HttpHeaders inHeaders = request.headers().asHttpHeaders();
+        boolean hasBody = inHeaders.getContentLength() > 0 || inHeaders.containsHeader(HttpHeaders.TRANSFER_ENCODING);
+
+        FrameHeader start = FrameHeader.id(id)
+                .setRoute(route)
+                .setMethod(method)
+                .setPath(path)
+                .setQuery(uri.getRawQuery())
+                .setHeaders(Headers.toForwardable(inHeaders))
+                .setHasBody(hasBody)
+                .setCaller(name(caller));
+
+        ServerStream stream = session.openStream(id);
+        long startedAt = System.nanoTime();
+
+        Flux<Frame> body = hasBody
+                ? Chunks.credited(request.bodyToFlux(DataBuffer.class).map(Chunks::toBytes).transform(Chunks::rechunk),
+                stream.getRequestCredit(), FrameType.REQ_BODY, id)
+                : Flux.empty();
+
+        Flux<Frame> outbound = Flux.concat(Mono.just(Frame.of(FrameType.REQ_START, start)), body,
+                        Mono.just(Frame.of(FrameType.REQ_END, id)))
+                .takeUntilOther(stream.done())
+                .onErrorResume(e -> {
+                    if (!(e instanceof CancellationException)) {
+                        log.warn("request body upload failed id={}: {}", id, e.toString());
+                        stream.cancel();
+                    }
+                    return Mono.empty();
+                });
+        session.connection().sendStream(outbound);
+
+        String proxyBase = uri.getScheme() + "://" + uri.getRawAuthority() + PREFIX + route;
+
+        return stream.responseStart()
+                .timeout(props.getProxy().getResponseTimeout())
+                .flatMap(rh -> respond(stream, rh, proxyBase, caller, route, method, path, startedAt))
+                .onErrorResume(e -> {
+                    stream.cancel();
+                    return failure(e, caller, route, method, path, startedAt);
+                })
+                .doOnCancel(stream::cancel);
+    }
+
+    private Mono<ServerResponse> respond(ServerStream stream, FrameHeader rh, String proxyBase, Caller caller,
+                                         String route, String method, String path, long startedAt) {
+        int status = rh.getStatus() == null ? 502 : rh.getStatus();
+        HttpHeaders headers = Headers.toHttpHeaders(rh.getHeaders());
+        String from = trimSlash(rh.getRewriteFrom());
+
+        if (Boolean.TRUE.equals(rh.getRewriteLocation()) && from != null) {
+            String location = headers.getFirst(HttpHeaders.LOCATION);
+            if (location != null && location.startsWith(from)) {
+                headers.set(HttpHeaders.LOCATION, proxyBase + location.substring(from.length()));
+            }
+        }
+
+        boolean rewriteBody = Boolean.TRUE.equals(rh.getRewriteBody()) && from != null
+                && isJson(headers.getFirst(HttpHeaders.CONTENT_TYPE))
+                && headers.getFirst(HttpHeaders.CONTENT_ENCODING) == null;
+
+        if (rewriteBody) {
+            long limit = props.getProxy().getRewriteMaxBody().toBytes();
+            return aggregate(stream.getResponseBody().flux(), limit)
+                    .map(bytes -> rewriteUrls(bytes, from, proxyBase))
+                    .flatMap(bytes -> {
+                        headers.setContentLength(bytes.length);
+                        audit.info("OK caller={} route={} {} {} status={} bytes={} ms={} (body rewritten)",
+                                name(caller), route, method, path, status, bytes.length, ms(startedAt));
+                        return ServerResponse.status(HttpStatusCode.valueOf(status))
+                                .headers(h -> h.addAll(headers))
+                                .body(BodyInserters.fromDataBuffers(Mono.just(Chunks.wrap(bytes))));
+                    });
+        }
+
+        AtomicLong bytes = new AtomicLong();
+        Flux<DataBuffer> body = stream.getResponseBody().flux()
+                .doOnNext(b -> bytes.addAndGet(b.length))
+                .map(Chunks::wrap)
+                .doOnCancel(stream::cancel)
+                .doFinally(sig -> audit.info("{} caller={} route={} {} {} status={} bytes={} ms={}",
+                        sig.name().equals("ON_COMPLETE") ? "OK" : "ABORT(" + sig + ")",
+                        name(caller), route, method, path, status, bytes.get(), ms(startedAt)));
+
+        return ServerResponse.status(HttpStatusCode.valueOf(status))
+                .headers(h -> h.addAll(headers))
+                .body(BodyInserters.fromDataBuffers(body));
+    }
+
+    private Mono<ServerResponse> failure(Throwable e, Caller caller, String route, String method, String path, long startedAt) {
+        int status;
+        String code;
+        String message;
+        if (e instanceof AgentErrorException ae) {
+            status = ae.getStatus();
+            code = status == 403 ? "forbidden_by_agent" : status == 504 ? "upstream_timeout" : "agent_error";
+            message = ae.getMessage();
+        } else if (e instanceof AgentUnavailableException) {
+            status = 503;
+            code = "agent_unavailable";
+            message = e.getMessage();
+        } else if (e instanceof TimeoutException) {
+            status = 504;
+            code = "agent_timeout";
+            message = "no response from agent within " + props.getProxy().getResponseTimeout();
+        } else if (e instanceof BodyTooLargeException) {
+            status = 502;
+            code = "rewrite_body_too_large";
+            message = e.getMessage();
+        } else {
+            status = 502;
+            code = "relay_error";
+            message = e.toString();
+        }
+        audit.info("FAIL caller={} route={} {} {} status={} error={} ms={} message={}",
+                name(caller), route, method, path, status, code, ms(startedAt), message);
+        return error(status, code, message);
+    }
+
+    static Mono<ServerResponse> error(int status, String code, String message) {
+        return ServerResponse.status(HttpStatusCode.valueOf(status))
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("X-Relay-Error", code)
+                .bodyValue(Map.of("error", code, "message", message == null ? "" : message));
+    }
+
+    private static Mono<byte[]> aggregate(Flux<byte[]> chunks, long limit) {
+        return chunks.collect(ByteArrayOutputStream::new, (out, b) -> {
+            if (out.size() + (long) b.length > limit) {
+                throw new BodyTooLargeException("response larger than rewrite limit " + limit + " bytes");
+            }
+            out.writeBytes(b);
+        }).map(ByteArrayOutputStream::toByteArray);
+    }
+
+    /** 把响应体里的上游绝对地址替换成代理地址（同时处理 JSON 中转义的 \/ 形式）。 */
+    static byte[] rewriteUrls(byte[] body, String from, String to) {
+        String s = new String(body, StandardCharsets.UTF_8);
+        String rewritten = s.replace(from, to).replace(from.replace("/", "\\/"), to.replace("/", "\\/"));
+        return rewritten.equals(s) ? body : rewritten.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static boolean isJson(String contentType) {
+        return contentType != null && contentType.toLowerCase().contains("json");
+    }
+
+    private static String trimSlash(String s) {
+        if (s == null || s.isBlank()) {
+            return null;
+        }
+        return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
+    }
+
+    private static String name(Caller c) {
+        return c == null ? "-" : c.getName();
+    }
+
+    private static long ms(long startedAt) {
+        return (System.nanoTime() - startedAt) / 1_000_000;
+    }
+
+    static class BodyTooLargeException extends RuntimeException {
+        BodyTooLargeException(String m) {
+            super(m);
+        }
+    }
+}

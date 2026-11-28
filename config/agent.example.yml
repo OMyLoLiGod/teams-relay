@@ -1,0 +1,163 @@
+# Mac 端配置示例：复制为 ~/relay/agent.yml（chmod 600）
+# 启动：java -jar relay.jar agent --spring.config.additional-location=file:$HOME/relay/agent.yml
+# ${XXX} 从环境变量读取（launchd plist 的 EnvironmentVariables）
+
+relay:
+  agent:
+    # 主机名必须在 server 证书的 SAN 里
+    server-url: wss://relay-linux.company.com:8443/agent
+    expected-server-cn: relay-server
+    tls:
+      key-store: /Users/me/relay/certs/agent.p12
+      key-store-password: ${AGENT_P12_PASSWORD}
+      trust-store: /Users/me/relay/certs/truststore.p12
+      trust-store-password: ${TRUSTSTORE_PASSWORD}
+
+    # 断线重连：1s 起指数退避，最长 60s
+    reconnect-min: 1s
+    reconnect-max: 60s
+
+    # agent 调用内部平台（HTTPS）时信任哪些证书。内部平台的证书一般由公司根 CA 签发。
+    upstream-tls:
+      # false（默认）：用运行 agent 的 JDK 自带的 cacerts。公司根 CA 已经导入这个 JDK 的 cacerts 时用这个，
+      #   下面的 trust-store-* 不需要填（填了也会被忽略）。
+      #   注意：必须导入 Mac 上运行 agent 的那个 JDK 21（启动日志 "upstream TLS trust: JVM default <路径>" 会打印实际用的文件），
+      #   导进别的 JDK（比如 JDK 8 的 jre/lib/security/cacerts）无效；升级 JDK 后要重新导入。
+      # true：只信任 trust-store 指定的文件（JDK 自带的公网 CA 不再被信任）。
+      enabled: false
+      # 启动时检查当前信任库里有没有这张 CA（按 subject 包含匹配，不区分大小写），找不到会打 ERROR。建议填上。
+      expect-ca-subject: Company Root CA
+      # ---- 以下只在 enabled: true 时生效 ----
+      # 方式 1：自己导入公司根证书
+      #   keytool -importcert -alias corp-root -file corp-root.cer -keystore ~/relay/certs/corp-trust.p12 \
+      #           -storetype PKCS12 -storepass <密码> -noprompt
+      # trust-store: /Users/me/relay/certs/corp-trust.p12
+      # trust-store-password: ${CORP_TRUST_PASSWORD}
+      # trust-store-type: PKCS12
+      # 方式 2：trust-store-type: KeychainStore（不填 trust-store）读 macOS 钥匙串。
+      #   JDK 21 只读"登录"钥匙串；MDM 推送到"系统"钥匙串的公司 CA 读不到。
+
+    # ===================== 白名单 =====================
+    # 只有这里列出的路由可以被转发。调用方式：
+    #   http://127.0.0.1:8080/proxy/<路由名>/<上游路径>?<查询串>
+    # 判断顺序：allow-methods -> 路径规范化（拒绝 .. // \ ; 二次编码）-> deny-paths -> allow-paths（非空时）
+    # 路径规则是 Spring PathPattern，大小写不敏感：/a/* 匹配一级，/a/** 匹配任意多级（含 /a 本身）
+    #
+    # 安全看板只读取数据，所以下面全部按只读配置：
+    #   allow-methods 只开放 GET/HEAD；确实需要 POST 的查询接口，用 method-paths 单独列出
+    #   （例如 POST: [/api/tokens/authenticate] 表示 POST 只能用来换 token）。
+    # 集成账号建议在各平台上也只授予只读权限。下面的规则是起点，请按看板实际用到的接口收紧。
+    routes:
+
+      jenkins:
+        base-url: https://jenkins.internal.company.com
+        allow-methods: [GET, HEAD]
+        deny-paths:
+          - /script/**              # Groovy 脚本控制台 = 远程执行代码
+          - /scriptText/**
+          - /computer/*/script/**
+          - /manage/**              # 管理后台
+          - /configure/**
+          - /configureSecurity/**
+          - /pluginManager/**
+          - /credentials/**
+          - /cli/**
+          - /restart
+          - /safeRestart
+          - /exit
+          - /safeExit
+          - /quietDown/**
+        rewrite-location: true      # Location 头改成代理地址
+        rewrite-body-urls: true     # JSON 里的 url 字段改成代理地址
+        response-timeout: 60s
+        max-request-body: 1MB
+        max-concurrent: 4
+
+      blackduck:
+        base-url: https://blackduck.internal.company.com
+        allow-methods: [GET, HEAD, POST]
+        method-paths:
+          POST: [/api/tokens/authenticate]   # 只允许用 API token 换 bearer token
+        deny-paths:
+          - /api/users/**
+          - /api/usergroups/**
+          - /api/roles/**
+        rewrite-body-urls: true     # HAL 风格的 _meta.href / links 改成代理地址
+        response-timeout: 5m
+        max-request-body: 1MB
+        max-concurrent: 4
+
+      coverity:
+        base-url: https://coverity.internal.company.com
+        allow-methods: [GET, HEAD, POST]
+        method-paths:
+          POST: [/api/v2/issues/search]      # issue 查询是 POST + JSON 过滤条件；按实际用到的查询接口调整
+        response-timeout: 5m
+        max-request-body: 1MB
+        max-concurrent: 4
+
+      sonarqube:
+        base-url: https://sonar.internal.company.com
+        allow-methods: [GET, HEAD]
+        deny-paths:
+          - /api/system/**          # 重启、改日志级别等
+          - /api/users/**
+          - /api/user_groups/**
+          - /api/permissions/**
+        response-timeout: 2m
+        max-request-body: 1MB
+        max-concurrent: 4
+
+      contrast:
+        base-url: https://contrast.internal.company.com
+        allow-methods: [GET, HEAD]
+        # 集成账号的凭证只放在 Mac 上，看板服务不需要持有 Contrast 的 API key
+        strip-headers: [Authorization, API-Key]
+        inject-headers:
+          Authorization: ${CONTRAST_AUTH_HEADER}
+          API-Key: ${CONTRAST_API_KEY}
+        response-timeout: 2m
+        max-request-body: 1MB
+        max-concurrent: 4
+
+      # 以后新增平台，照着加一段即可，不需要改代码：
+      # artifactory:
+      #   base-url: https://artifactory.internal.company.com
+      #   allow-paths: [/artifactory/api/storage/**]     # 只开放需要的接口
+      #   allow-methods: [GET, HEAD]
+
+    # ===================== Teams 消息出口 =====================
+    sink:
+      type: onedrive            # onedrive | webhook | log
+      onedrive:
+        # 公司 OneDrive 在 Finder 侧边栏里的目录，见 README 里 Power Automate 的设置
+        outbox-dir: /Users/me/Library/CloudStorage/OneDrive-Company/teams-outbox
+        # 临时目录：必须在 OneDrive 之外，且在同一磁盘上（默认 ~/.relay/outbox-tmp）
+        # tmp-dir: /Users/me/.relay/outbox-tmp
+        stuck-alert: 10m        # 文件 10 分钟没被 Flow 处理掉就告警（agent 日志 + server /api/status）
+        check-interval: 1m
+      # 如果公司开放了 Teams Workflows 的 webhook：
+      # type: webhook
+      # webhook:
+      #   targets:
+      #     ops: https://prod-xx.westus.logic.azure.com:443/workflows/...
+      #     dev: https://prod-xx.westus.logic.azure.com:443/workflows/...
+      #   default-url: ""
+
+    # ===================== 证书到期提醒 =====================
+    # 检查 agent.p12（含 CA）、truststore 里的 CA、server 出示的证书链（连接时取得，并缓存在 ~/.relay/server-chain.pem）。
+    # 提醒走上面的消息出口直接发到 Teams，不经过 server：证书过期、连不上 server 时也能发出。
+    cert-expiry:
+      alert-target: ops         # 发到哪个 Teams 群（Flow / webhook 里的 target）；留空 = 只写日志
+      warn-before: 30d          # 剩余不到 30 天：warning
+      critical-before: 7d       # 剩余不到 7 天或已过期：error，标题带【紧急】
+      check-interval: 12h
+      repeat-every: 24h         # 同一张证书最多每天提醒一次（agent 重启后会立即再提醒一次）
+
+logging:
+  file:
+    name: /Users/me/relay/logs/relay-agent.log
+  logback:
+    rollingpolicy:
+      max-file-size: 50MB
+      max-history: 14

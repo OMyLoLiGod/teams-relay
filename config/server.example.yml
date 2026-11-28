@@ -1,0 +1,65 @@
+# Linux 端配置示例：复制为 ~/relay/server.yml（botuser 的 home 下）
+# 启动：su - botuser 之后执行 ~/relay/bin/server.sh start
+# ${XXX} 从环境变量读取：~/relay/server.env（bin/server.sh 启动时读取）
+# 下面的相对路径都相对于 ~/relay（启停脚本以它为工作目录）
+
+server:
+  # 本机服务调用的 HTTP API。只监听 127.0.0.1；服务在 Docker 里时改成 docker0 地址（如 172.17.0.1）
+  address: 127.0.0.1
+  port: 8080
+
+relay:
+  server:
+    # Mac agent 连接的 mTLS 端口。防火墙只需要允许 Mac -> Linux:8443
+    agent-listener:
+      host: 0.0.0.0
+      port: 8443
+      path: /agent
+      allowed-cn: relay-agent
+      tls:
+        key-store: certs/server.p12
+        key-store-password: ${SERVER_P12_PASSWORD}
+        trust-store: certs/truststore.p12
+        trust-store-password: ${TRUSTSTORE_PASSWORD}
+
+    # 允许调用的本机服务。每个服务一个令牌，请求头 X-Relay-Token: <token>
+    # 推荐只存令牌的 SHA-256：  echo -n '<token>' | sha256sum
+    # 生成令牌：               openssl rand -hex 24
+    callers:
+      # 统一安全看板：拉取各平台数据 + 发同步失败/高危问题的通知
+      - name: security-dashboard
+        token-sha256: ${SECURITY_DASHBOARD_TOKEN_SHA256}
+        routes: [blackduck, coverity, contrast, sonarqube, jenkins]   # 可以用的转发路由（名字与 agent.yml 一致）
+        messages: true                                                # 能否发 Teams 消息
+      # 其他只发 Teams 告警的服务，每个服务一个令牌
+      - name: alert-service
+        token-sha256: ${ALERT_SERVICE_TOKEN_SHA256}
+        routes: []          # 不能使用转发
+        messages: true
+      # - name: some-tool
+      #   token: ${SOME_TOOL_TOKEN}    # 也可以直接写明文令牌（不推荐）
+      #   routes: ["*"]
+
+    proxy:
+      # 等 agent 返回响应头的最长时间（大文件 body 的传输时间不算在内）
+      response-timeout: 5m
+      # 开启 body URL 改写的路由，允许缓冲的最大 JSON 响应
+      rewrite-max-body: 32MB
+
+    # Teams 消息队列（内存）。server 重启会丢失未送达的消息
+    messages:
+      max-queued: 10000      # 积压上限，超过返回 429
+      ttl: 24h               # 超过这个时间还没送达 -> EXPIRED，不再发送
+      ack-timeout: 60s
+      max-attempts: 10       # agent 写入失败的最大重试次数（30s 起指数退避，最长 10 分钟）
+      max-inflight: 20
+      retention: 1h          # 完结的消息保留多久，供 GET /api/messages/{id} 查询
+      max-text-length: 20000
+
+logging:
+  file:
+    name: logs/relay-server.log
+  logback:
+    rollingpolicy:
+      max-file-size: 50MB
+      max-history: 14
