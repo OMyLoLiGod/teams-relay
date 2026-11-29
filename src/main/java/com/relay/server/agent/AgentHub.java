@@ -4,6 +4,7 @@ import com.relay.protocol.Frame;
 import com.relay.protocol.FrameHeader;
 import com.relay.protocol.FrameType;
 import com.relay.protocol.Protocol;
+import com.relay.protocol.RouteSummary;
 import com.relay.transport.RelayConnection;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -15,7 +16,9 @@ import reactor.core.publisher.Sinks;
 import reactor.netty.http.websocket.WebsocketInbound;
 import reactor.netty.http.websocket.WebsocketOutbound;
 
+import java.security.cert.X509Certificate;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -36,6 +39,17 @@ public class AgentHub {
     private volatile FrameHeader lastAgentStatus;
     @Getter
     private volatile Instant lastAgentStatusAt;
+    /** agent 最近一次上报的白名单摘要（断线后保留，页面上标明上报时间）。 */
+    @Getter
+    private volatile List<RouteSummary> agentRoutes;
+    @Getter
+    private volatile String agentRoutesSource;
+    @Getter
+    private volatile Instant agentRoutesAt;
+    @Getter
+    private volatile Instant lastDisconnectAt;
+    @Getter
+    private volatile String lastDisconnectReason;
 
     public Optional<AgentSession> active() {
         return Optional.ofNullable(active.get());
@@ -46,9 +60,10 @@ public class AgentHub {
     }
 
     /** AgentListener 在 mTLS + CN 校验通过后调用。 */
-    public Mono<Void> attach(WebsocketInbound in, WebsocketOutbound out, String cn, String remote) {
+    public Mono<Void> attach(WebsocketInbound in, WebsocketOutbound out, String cn, String remote,
+                             List<X509Certificate> chain) {
         RelayConnection conn = new RelayConnection("agent " + cn + "@" + remote);
-        AgentSession session = new AgentSession(this, conn, cn, remote);
+        AgentSession session = new AgentSession(this, conn, cn, remote, chain);
         log.info("agent websocket opened: {} (waiting for HELLO)", session);
         return conn.run(in, out, session::onFrame)
                 .doFinally(sig -> onClosed(session));
@@ -77,8 +92,16 @@ public class AgentHub {
     }
 
     void onAgentStatus(FrameHeader h) {
-        lastAgentStatus = h;
-        lastAgentStatusAt = Instant.now();
+        Instant now = Instant.now();
+        if (h.getStuckFiles() != null) {
+            lastAgentStatus = h;
+            lastAgentStatusAt = now;
+        }
+        if (h.getRouteSummaries() != null) {
+            agentRoutes = List.copyOf(h.getRouteSummaries());
+            agentRoutesSource = h.getRoutesSource();
+            agentRoutesAt = now;
+        }
         if (h.getStuckFiles() != null && h.getStuckFiles() > 0) {
             log.warn("agent reports {} file(s) stuck in OneDrive outbox, oldest {}s — OneDrive sync or Power Automate flow may be down",
                     h.getStuckFiles(), h.getOldestStuckSeconds());
@@ -90,6 +113,8 @@ public class AgentHub {
         session.closeAllStreams("agent disconnected: " + reason);
         if (active.compareAndSet(session, null)) {
             log.warn("agent disconnected: {} ({})", session, reason);
+            lastDisconnectAt = Instant.now();
+            lastDisconnectReason = reason;
             emit(new HubEvent.Disconnected(session));
         } else {
             log.info("agent websocket closed: {} ({})", session, reason);

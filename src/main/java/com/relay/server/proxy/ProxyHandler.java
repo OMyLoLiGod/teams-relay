@@ -1,5 +1,6 @@
 package com.relay.server.proxy;
 
+import com.relay.admin.AuditBuffer;
 import com.relay.protocol.Frame;
 import com.relay.protocol.FrameHeader;
 import com.relay.protocol.FrameType;
@@ -56,6 +57,7 @@ public class ProxyHandler {
 
     private final AgentHub hub;
     private final ServerProperties props;
+    private final AuditBuffer auditBuffer;
 
     public Mono<ServerResponse> handle(ServerRequest request) {
         Caller caller = request.exchange().getAttribute(CallerAuthFilter.CALLER_ATTR);
@@ -71,10 +73,14 @@ public class ProxyHandler {
         }
         if (caller == null || !caller.allowsRoute(route)) {
             audit.info("DENY caller={} route={} {} {} reason=caller-not-allowed", name(caller), route, method, path);
+            auditBuffer.add("DENY", name(caller), route, method, path, 403, null, null, "forbidden",
+                    "caller is not allowed to use this route");
             return error(403, "forbidden", "caller is not allowed to use route '" + route + "'");
         }
         AgentSession session = hub.active().orElse(null);
         if (session == null) {
+            auditBuffer.add("FAIL", name(caller), route, method, path, 503, null, null, "agent_unavailable",
+                    "Mac agent is not connected");
             return error(503, "agent_unavailable", "Mac agent is not connected");
         }
 
@@ -148,6 +154,8 @@ public class ProxyHandler {
                         headers.setContentLength(bytes.length);
                         audit.info("OK caller={} route={} {} {} status={} bytes={} ms={} (body rewritten)",
                                 name(caller), route, method, path, status, bytes.length, ms(startedAt));
+                        auditBuffer.add("OK", name(caller), route, method, path, status, (long) bytes.length,
+                                ms(startedAt), null, "body rewritten");
                         return ServerResponse.status(HttpStatusCode.valueOf(status))
                                 .headers(h -> h.addAll(headers))
                                 .body(BodyInserters.fromDataBuffers(Mono.just(Chunks.wrap(bytes))));
@@ -159,9 +167,14 @@ public class ProxyHandler {
                 .doOnNext(b -> bytes.addAndGet(b.length))
                 .map(Chunks::wrap)
                 .doOnCancel(stream::cancel)
-                .doFinally(sig -> audit.info("{} caller={} route={} {} {} status={} bytes={} ms={}",
-                        sig.name().equals("ON_COMPLETE") ? "OK" : "ABORT(" + sig + ")",
-                        name(caller), route, method, path, status, bytes.get(), ms(startedAt)));
+                .doFinally(sig -> {
+                    boolean ok = sig.name().equals("ON_COMPLETE");
+                    audit.info("{} caller={} route={} {} {} status={} bytes={} ms={}",
+                            ok ? "OK" : "ABORT(" + sig + ")",
+                            name(caller), route, method, path, status, bytes.get(), ms(startedAt));
+                    auditBuffer.add(ok ? "OK" : "ABORT", name(caller), route, method, path, status, bytes.get(),
+                            ms(startedAt), null, ok ? null : "response aborted (" + sig + ")");
+                });
 
         return ServerResponse.status(HttpStatusCode.valueOf(status))
                 .headers(h -> h.addAll(headers))
@@ -195,6 +208,8 @@ public class ProxyHandler {
         }
         audit.info("FAIL caller={} route={} {} {} status={} error={} ms={} message={}",
                 name(caller), route, method, path, status, code, ms(startedAt), message);
+        auditBuffer.add(status == 403 ? "DENY" : "FAIL", name(caller), route, method, path, status, null,
+                ms(startedAt), code, message);
         return error(status, code, message);
     }
 

@@ -35,6 +35,8 @@ src/main/java/com/relay/
   tls/        keystore 加载、证书 CN 校验、到期提醒
   server/     Linux 端：调用方认证、/proxy 转发、消息队列、agent 管理
   agent/      Mac 端：连接/重连、白名单执行、消息出口（OneDrive / webhook）
+  admin/      两端共用的管理页面后端：配置文件的版本与回滚、审计缓冲、中英文提示
+src/main/frontend/  管理页面（React + TypeScript + Ant Design），构建时打进 relay.jar
 config/       server.example.yml、agent.example.yml（含五个内部系统的路由示例）
 bin/          server.sh、agent.sh（start|stop|restart|status|logs），relayctl.sh（共用实现）
 deploy/       linux/（systemd 备用、server.env 模板）、mac/（launchd plist、agent.env 模板）
@@ -49,7 +51,8 @@ docs/
 ## 1. 构建
 
 ```bash
-mvn -B package -DskipTests        # 需要 JDK 21 + Maven 3.9
+mvn -B package -DskipTests        # 需要 JDK 21 + Maven 3.9 + Node.js 20 以上（构建管理页面，要能访问 npm 源）
+mvn -B package -DskipTests -Dfrontend.skip=true   # 没有 Node.js 时：不带管理页面，其他功能不受影响
 ```
 
 构建产物：
@@ -283,7 +286,7 @@ curl -s -X POST -H "X-Relay-Token: $TOKEN" -H "Authorization: token $BLACKDUCK_A
 
 ### 白名单
 
-白名单只配置在 **Mac 端**（`relay.agent.routes`）。server 只能指定路由名，不能指定任意 URL。每个请求依次检查：
+白名单只配置在 **Mac 端**：`agent.yml` 里的 `relay.agent.routes`，或者用 Mac 本机控制台维护的 `routes.yml`（见第 9 节）。server 只能指定路由名，不能指定任意 URL。每个请求依次检查：
 
 1. 方法是否在 `allow-methods` 中（默认只有 GET 和 HEAD）；
 2. 路径做一次百分号解码，然后拒绝包含 `..`、`//`、`\`、`;`、残留 `%`（二次编码）或控制字符的路径；
@@ -313,7 +316,80 @@ curl -s -X POST -H "X-Relay-Token: $TOKEN" -H "Authorization: token $BLACKDUCK_A
 - **证书到期提醒**：Mac 端每 12 小时检查 agent 证书、server 证书和 CA。剩余不到 30 天时，发到 `relay.agent.cert-expiry.alert-target` 指定的 Teams 群，不到 7 天升为紧急。这个提醒不经过 server，连不上 server 时也能发。两端启动时还会把每张证书的有效期打到日志里。详见 [docs/mtls.md](docs/mtls.md) 的"到期提醒"。
 - agent 断线后会自动重连（1s 起指数退避，最长 60s）。连接 60 秒无任何帧会判定为僵尸连接并主动断开。
 
-## 9. 测试情况
+## 9. 管理页面
+
+有两个页面，用的是同一套前端，界面可以在英文和中文之间切换（默认跟随浏览器语言）：
+
+| | Linux server 管理页面 | Mac 本机控制台 |
+|---|---|---|
+| 地址 | `http://127.0.0.1:8080/admin/`（对外通过 nginx） | `http://127.0.0.1:8090/admin/`，只能在这台 Mac 上打开 |
+| 登录 | 管理员令牌（`relay.server.admin.users`），分 admin（可修改）和 viewer（只读） | 控制台令牌，`~/relay/bin/agent.sh console` 自动带上 |
+| 监控 | agent 连接、消息队列、OneDrive 积压、证书到期、Teams 消息列表、转发审计 | 到 server 的连接、消息出口、证书、转发审计（Mac 视角，含白名单拒绝原因） |
+| 修改 | **调用方**：新建、修改路由权限、轮换令牌、删除 | **白名单**：增删改路由、规则测试、连通性测试 |
+| 白名单 | **只读**（agent 上报） | 可修改 |
+
+**为什么白名单只能在 Mac 上改**：Linux server 即使被攻破，也只能调用 Mac 白名单里开放的只读接口。如果在 server 的页面上能改白名单，攻破 server 的人就能先打开 Jenkins 的 `/script` 再远程执行代码。所以 server 的页面只显示 Mac 上报的白名单，不提供修改。
+
+### 共同的行为
+
+- **立即生效**：保存后马上替换内存里的规则，不需要重启。正在进行的请求不受影响。
+- **配置文件**：页面第一次保存时生成 `callers.yml`（server）或 `routes.yml`（Mac），放在 `~/relay/` 下，权限 600。之后以这个文件为准，`server.yml` / `agent.yml` 里原来的 `callers` / `routes` 不再生效（启动日志会提示）。文件每次都整体重写，手写的注释不会保留。
+- **历史版本和回滚**：每次保存都在 `~/relay/config-history/` 留一份完整副本（保留最近 20 份），页面上可以看与当前的差异、一键回滚。第一次保存前会先存一份"导入"版本，可以回滚到页面接管之前。
+- **变更记录**：谁、什么时候、改了什么，记在 `config-history/<文件名>/changes.jsonl`，同时写进审计日志 `relay.audit`（`CONFIG` 开头）。
+- **转发审计**：页面显示内存里最近 2000 条（重启清空），只记录路径，不记录查询串。完整记录仍然在日志里。
+
+### 启用 Linux server 管理页面
+
+默认关闭（没有配置管理员时，`/admin/api/**` 一律 404）。
+
+```bash
+# 1. 生成管理员令牌（交给管理员本人保管，server 上只存 SHA-256）
+TOKEN=$(openssl rand -hex 24); echo "$TOKEN"
+printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1   # 填到 server.env 的 ADMIN_OPS_TOKEN_SHA256
+```
+
+```yaml
+# 2. server.yml
+relay:
+  server:
+    admin:
+      users:
+        - name: ops-admin                               # 变更记录里显示的操作人
+          token-sha256: ${ADMIN_OPS_TOKEN_SHA256}
+          role: admin                                   # admin：可以修改调用方；viewer：只读
+```
+
+3. 重启 server，再配置 nginx，让大家从浏览器访问。**只转发 `/admin/`，不要把 `/proxy/` 和 `/api/` 暴露出去**（它们只给本机服务用）：
+
+```nginx
+location /relay-admin/ {
+    proxy_pass http://127.0.0.1:8080/admin/;
+    # 建议：只对运维网段开放
+    # allow 10.0.0.0/8; deny all;
+}
+```
+
+页面里的地址都是相对路径，放在 `/relay-admin/` 这样的前缀后面也能用。nginx 已经是 https 时，令牌在传输中是加密的；如果只有 http，令牌在网络上是明文，建议至少限制来源网段。
+
+调用方令牌（`X-Relay-Token`）不能用来登录管理页面，管理员令牌也不能用来转发或发消息。
+
+### 打开 Mac 本机控制台
+
+agent 启动后自动开启，只监听 `127.0.0.1:8090`（配置成其他地址时 agent 拒绝启动）。
+
+```bash
+~/relay/bin/agent.sh console      # 在默认浏览器里打开控制台（地址里带着令牌）
+```
+
+- 控制台令牌在 agent 第一次启动时生成，保存在 `~/.relay/console-token`（600）。删掉这个文件再重启 agent 就会换一个新令牌。
+- 防护：只接受 `Host` 为 127.0.0.1 / localhost 的请求（防止恶意网页通过 DNS rebinding 访问）；修改类请求不接受来自其他网页的 `Origin`；接口必须带令牌请求头，其他网页无法替你发请求。
+- **注入的凭证**：凭证类的请求头（Authorization、API-Key、token、secret 等）在控制台里必须写成 `${环境变量名}`，真实值放在 `agent.env` 里（改完重启 agent）。控制台和 `routes.yml` 里都只有占位符，没有明文；引用了没设置的环境变量时不能保存。
+- **规则测试**：输入方法和路径，显示放行还是拒绝、命中了哪条规则、实际会请求的上游地址。编辑路由时可以直接用还没保存的草稿测试。
+- **连通性测试**：从 Mac 实际请求一次平台（只允许 GET / HEAD，同样受白名单约束，不显示响应内容），用来排查 DNS、证书（PKIX）、认证问题。
+- 不需要控制台时，在 `agent.yml` 里设置 `spring.main.web-application-type: none`。
+- 端口不是 8090 时，用 `RELAY_CONSOLE_PORT=<端口> ~/relay/bin/agent.sh console` 打开。
+
+## 10. 测试情况
 
 在本机（Windows，JDK 21）用一个模拟的内部 API 做了端到端测试，server 和 agent 是两个独立进程，走真实的 mTLS 连接：
 
@@ -326,6 +402,14 @@ curl -s -X POST -H "X-Relay-Token: $TOKEN" -H "Authorization: token $BLACKDUCK_A
 - **证书到期提醒**：用有效期 5 天的 server/agent 证书和 20 天的 CA 测试，三张证书各发了一条 Teams 提醒（server 和 agent 证书是 error，CA 是 warning）。检查间隔设为 5 秒，`repeat-every` 设为 24 小时时，重复检查不会重复提醒。server 不在线时重启 agent，仍然能用缓存的证书链提醒 server 证书。
 - **虚拟线程**：运行期间没有普通的 boundedElastic 线程，写文件的操作跑在虚拟线程上。
 - **看板同步示例**（docs/api-forwarding.md 第 5、7 节的代码）：通过 relay 对一个仿 Black Duck 的模拟服务实际跑通。token 只换一次，250 个项目分 3 页拉完，响应里的 href 已改写成代理地址；向白名单外的路径发 POST 被拦截；平台自己的 401 原样返回，不带 `X-Relay-Error`。
+- **管理页面**（69 项自动化测试，真实的 server + agent 进程）：
+  - 登录与权限：没有令牌、用调用方令牌登录、viewer 修改都被拒绝；管理员令牌不能用来发消息；页面带 CSP 等安全响应头。
+  - 调用方：新建后令牌立即可用、`callers.yml` 里没有令牌原文；修改路由权限、关闭发消息、轮换令牌（旧令牌立即 401）、删除都立即生效；重名 409、非法名称 400；回滚到旧版本后旧令牌恢复可用；变更记录里有操作人和内容；server 重启后从 `callers.yml` 加载。
+  - Mac 控制台安全：没有令牌 401；伪造 Host（DNS rebinding）403；其他网页的 Origin 发修改请求 403；server 的管理员令牌在控制台无效；只监听 127.0.0.1；配置成 0.0.0.0 时拒绝启动。
+  - 白名单：明文凭证、引用未设置的环境变量、非法路径规则、非 http 地址都不能保存；保存后 server 立即能用新路由，上游收到的注入头是环境变量的真实值，而 `routes.yml` 和历史版本里只有占位符；server 的只读页面立即看到新路由；删除后返回 `403 forbidden_by_agent`，回滚后恢复；agent 重启后从 `routes.yml` 加载。
+  - 规则测试和连通性测试：deny 规则、method-paths 放行和拒绝、`%2e%2e` 路径穿越、未保存的草稿；连通性测试能区分可达（200）和不可达（DNS 错误），POST 和白名单外的路径被拒绝。
+  - 中英文：同一个接口按 `Accept-Language` 返回英文或中文提示，默认英文。
+  - 原有的 34 项端到端测试在改动后仍然全部通过；在浏览器里实际看过两个页面的英文和中文界面。
 - **接入文档里的示例**：Java 示例在 Spring 7 下编译通过。`TeamsAlertClient` 实测了四种情况：relay 不在线时重试 3 次后放弃且不抛异常；令牌为空时不发请求；重复的 key 只入队一次、text 被截断；令牌错误时不重试。Python 告警示例在一个 requests 替身上跑通；Python 转发示例和 Shell 示例只做了语法检查（本机没有 requests 和 jq）。
 
 没有单元测试，也没有在真实的 macOS、OneDrive、Power Automate 和公司内部系统上测过。第一次部署时请按第 5 节逐项确认。

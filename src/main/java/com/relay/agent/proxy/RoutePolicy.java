@@ -85,39 +85,74 @@ public class RoutePolicy {
         this.maxConcurrent = cfg.getMaxConcurrent();
     }
 
+    /**
+     * 规则判断的详细结果（管理页面的规则测试器用）。
+     *
+     * @param stage  在哪一步做出的决定：method / path / deny / allow / method-paths / ok
+     * @param rule   命中的规则（放行时是匹配到的 allow-paths / method-paths 规则，可能为空）
+     * @param reason 拒绝原因（放行时为空）
+     */
+    public record Decision(boolean allowed, String stage, String rule, String reason, String normalizedPath) {
+        static Decision deny(String stage, String rule, String reason, String path) {
+            return new Decision(false, stage, rule, reason, path);
+        }
+    }
+
     /** @return 拒绝原因；空表示允许。 */
     public Optional<String> check(String method, String rawPath) {
+        Decision d = explain(method, rawPath);
+        return d.allowed() ? Optional.empty() : Optional.of(d.reason());
+    }
+
+    public Decision explain(String method, String rawPath) {
         if (method == null || !methods.contains(method.toUpperCase(Locale.ROOT))) {
-            return Optional.of("method " + method + " not allowed on route '" + name + "'");
+            return Decision.deny("method", null, "method " + method + " not allowed on route '" + name + "'", null);
         }
         if (rawPath == null || !rawPath.startsWith("/")) {
-            return Optional.of("invalid path");
+            return Decision.deny("path", null, "invalid path", null);
         }
         String decoded;
         try {
             decoded = UriUtils.decode(rawPath, StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
-            return Optional.of("invalid percent-encoding in path");
+            return Decision.deny("path", null, "invalid percent-encoding in path", null);
         }
         if (decoded.contains("%") || decoded.contains("..") || decoded.contains("//")
                 || decoded.contains("\\") || decoded.contains(";") || hasControlChars(decoded)) {
-            return Optional.of("suspicious path rejected");
+            return Decision.deny("path", null, "suspicious path rejected", decoded);
         }
         PathContainer path = PathContainer.parsePath(decoded);
         for (PathPattern p : deny) {
             if (p.matches(path)) {
-                return Optional.of("path denied by rule " + p.getPatternString());
+                return Decision.deny("deny", p.getPatternString(), "path denied by rule " + p.getPatternString(), decoded);
             }
         }
-        if (!allow.isEmpty() && allow.stream().noneMatch(p -> p.matches(path))) {
-            return Optional.of("path not in allow list of route '" + name + "'");
+        String allowedBy = null;
+        if (!allow.isEmpty()) {
+            allowedBy = allow.stream().filter(p -> p.matches(path)).map(PathPattern::getPatternString).findFirst().orElse(null);
+            if (allowedBy == null) {
+                return Decision.deny("allow", null, "path not in allow list of route '" + name + "'", decoded);
+            }
         }
         List<PathPattern> onlyOn = methodPaths.get(method.toUpperCase(Locale.ROOT));
-        if (onlyOn != null && onlyOn.stream().noneMatch(p -> p.matches(path))) {
-            return Optional.of("method " + method.toUpperCase(Locale.ROOT) + " on route '" + name
-                    + "' is only allowed for " + onlyOn.stream().map(PathPattern::getPatternString).toList());
+        if (onlyOn != null) {
+            String mp = onlyOn.stream().filter(p -> p.matches(path)).map(PathPattern::getPatternString).findFirst().orElse(null);
+            if (mp == null) {
+                return Decision.deny("method-paths", null, "method " + method.toUpperCase(Locale.ROOT) + " on route '" + name
+                        + "' is only allowed for " + onlyOn.stream().map(PathPattern::getPatternString).toList(), decoded);
+            }
+            allowedBy = mp;
         }
-        return Optional.empty();
+        return new Decision(true, "ok", allowedBy, null, decoded);
+    }
+
+    /** 当前正在进行的请求数。 */
+    public int inflight() {
+        return inflight.get();
+    }
+
+    public int maxConcurrent() {
+        return maxConcurrent;
     }
 
     public URI target(String rawPath, String rawQuery) {

@@ -38,8 +38,9 @@ public class RelayApplication {
         new SpringApplicationBuilder(RelayApplication.class)
                 .profiles(mode)
                 // server：对本机服务提供 HTTP API（WebFlux），并另开 mTLS 端口给 agent
-                // agent：不监听任何端口，只主动连接 server
-                .web(mode.equals("server") ? WebApplicationType.REACTIVE : WebApplicationType.NONE)
+                // agent：主动连接 server；另外在 127.0.0.1:8090 提供本机管理控制台
+                //        （不需要控制台时 spring.main.web-application-type: none）
+                .web(WebApplicationType.REACTIVE)
                 .run(rest);
     }
 }

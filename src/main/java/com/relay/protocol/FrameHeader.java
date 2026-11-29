@@ -57,6 +57,10 @@ public class FrameHeader {
     // AGENT_STATUS
     private Integer stuckFiles;
     private Long oldestStuckSeconds;
+    /** 白名单摘要：连接时和白名单变更后上报；老版本 agent 不发，为 null。 */
+    private List<RouteSummary> routeSummaries;
+    /** 白名单来自哪个文件（agent.yml / routes.yml）。 */
+    private String routesSource;
 
     public static FrameHeader id(String id) {
         return new FrameHeader().setId(id);

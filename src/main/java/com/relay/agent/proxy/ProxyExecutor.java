@@ -1,5 +1,6 @@
 package com.relay.agent.proxy;
 
+import com.relay.admin.AuditBuffer;
 import com.relay.agent.AgentProperties;
 import com.relay.protocol.Frame;
 import com.relay.protocol.FrameHeader;
@@ -30,7 +31,6 @@ import java.security.KeyStore;
 import java.net.ConnectException;
 import java.net.URI;
 import java.net.UnknownHostException;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,16 +49,16 @@ public class ProxyExecutor {
 
     private static final Logger audit = LoggerFactory.getLogger("relay.audit");
 
-    private final Map<String, RoutePolicy> routes = new LinkedHashMap<>();
+    private final RouteStore routes;
+    private final AuditBuffer auditBuffer;
     private final Map<String, AgentStream> streams = new ConcurrentHashMap<>();
     private final WebClient web;
+    /** 当前生效的上游信任库说明（控制台展示用）。 */
+    private final String trustDescription;
 
-    public ProxyExecutor(AgentProperties props) {
-        props.getRoutes().forEach((name, cfg) -> routes.put(name, new RoutePolicy(name, cfg)));
-        routes.values().forEach(r -> log.info("route '{}' -> {}", r.getName(), r.getBaseUrl()));
-        if (routes.isEmpty()) {
-            log.warn("no proxy routes configured (relay.agent.routes) — all proxy requests will be rejected");
-        }
+    public ProxyExecutor(AgentProperties props, RouteStore routes, AuditBuffer auditBuffer) {
+        this.routes = routes;
+        this.auditBuffer = auditBuffer;
 
         HttpClient http = HttpClient.create().followRedirect(false).compress(false);
         AgentProperties.UpstreamTls tls = props.getUpstreamTls();
@@ -85,6 +85,7 @@ public class ProxyExecutor {
             effectiveTrust = jvm.store();
             trustDescription = "JVM default " + jvm.description();
         }
+        this.trustDescription = trustDescription;
         log.info("upstream TLS trust: {}", trustDescription);
         checkExpectedCa(effectiveTrust, tls.getExpectCaSubject(), trustDescription);
         this.web = WebClient.builder().clientConnector(new ReactorClientHttpConnector(http)).build();
@@ -114,7 +115,7 @@ public class ProxyExecutor {
 
     public void onRequestStart(RelayConnection conn, FrameHeader h) {
         String id = h.getId();
-        RoutePolicy route = routes.get(h.getRoute());
+        RoutePolicy route = routes.policy(h.getRoute());
         if (route == null) {
             reject(conn, h, 403, "route '" + h.getRoute() + "' is not in the agent whitelist");
             return;
@@ -141,6 +142,7 @@ public class ProxyExecutor {
         long startedAt = System.nanoTime();
         AtomicLong respBytes = new AtomicLong();
         int[] status = {0};
+        String[] errorMessage = {null};
 
         WebClient.RequestBodySpec spec = web.method(HttpMethod.valueOf(h.getMethod().toUpperCase()))
                 .uri(uri)
@@ -179,6 +181,7 @@ public class ProxyExecutor {
                     }
                     int code = statusFor(e);
                     status[0] = code;
+                    errorMessage[0] = rootMessage(e);
                     log.warn("upstream call failed route={} {} {}: {}", route.getName(), h.getMethod(), uri, rootMessage(e));
                     return Mono.just(Frame.error(id, code, rootMessage(e)));
                 })
@@ -186,14 +189,63 @@ public class ProxyExecutor {
                 .doFinally(sig -> {
                     streams.remove(id);
                     route.release();
+                    String outcome = stream.isCancelled() ? "CANCELLED"
+                            : sig.name().equals("ON_COMPLETE") ? "DONE" : "ABORT(" + sig + ")";
+                    long ms = (System.nanoTime() - startedAt) / 1_000_000;
                     audit.info("{} caller={} route={} {} {} status={} bytes={} ms={}",
-                            stream.isCancelled() ? "CANCELLED"
-                                    : sig.name().equals("ON_COMPLETE") ? "DONE" : "ABORT(" + sig + ")",
-                            h.getCaller(), route.getName(), h.getMethod(), h.getPath(), status[0], respBytes.get(),
-                            (System.nanoTime() - startedAt) / 1_000_000);
+                            outcome, h.getCaller(), route.getName(), h.getMethod(), h.getPath(), status[0], respBytes.get(), ms);
+                    auditBuffer.add(outcome.equals("DONE") ? (status[0] >= 500 && errorMessage[0] != null ? "FAIL" : "OK")
+                                    : outcome.startsWith("ABORT") ? "ABORT" : "CANCELLED",
+                            h.getCaller(), route.getName(), h.getMethod(), h.getPath(), status[0], respBytes.get(), ms,
+                            errorMessage[0] == null ? null : "upstream_error", errorMessage[0]);
                 });
 
         conn.sendStream(response);
+    }
+
+    /** 控制台"连通性测试"的结果。不返回响应体。 */
+    public record ProbeResult(boolean reachable, Integer status, String contentType, Long contentLength,
+                              String location, long ms, String error, String url) {
+    }
+
+    /**
+     * 从 Mac 直接请求一次上游（受同一套白名单约束，只允许 GET / HEAD），用来确认 DNS、TLS、认证是否正常。
+     */
+    public Mono<ProbeResult> probe(RoutePolicy route, String method, String path, String query) {
+        String m = method == null ? "GET" : method.toUpperCase(java.util.Locale.ROOT);
+        if (!m.equals("GET") && !m.equals("HEAD")) {
+            return Mono.error(com.relay.admin.AdminException.badRequest(com.relay.admin.Text.of(
+                    "The connectivity test only supports GET and HEAD", "连通性测试只支持 GET 和 HEAD"), null));
+        }
+        RoutePolicy.Decision d = route.explain(m, path);
+        if (!d.allowed()) {
+            return Mono.error(com.relay.admin.AdminException.badRequest(com.relay.admin.Text.of(
+                    "The whitelist does not allow this request: " + d.reason(), "白名单不允许这个请求：" + d.reason()),
+                    List.of(com.relay.admin.Text.raw(d.reason()))));
+        }
+        URI uri = route.target(path, query);
+        long start = System.nanoTime();
+        return web.method(HttpMethod.valueOf(m))
+                .uri(uri)
+                .headers(x -> x.addAll(route.outboundHeaders(Map.of())))
+                .httpRequest(req -> {
+                    if (req.getNativeRequest() instanceof HttpClientRequest native_) {
+                        native_.responseTimeout(route.getResponseTimeout());
+                    }
+                })
+                .exchangeToMono(cr -> Mono.just(new ProbeResult(true, cr.statusCode().value(),
+                        cr.headers().contentType().map(Object::toString).orElse(null),
+                        cr.headers().contentLength().isPresent() ? cr.headers().contentLength().getAsLong() : null,
+                        cr.headers().asHttpHeaders().getFirst(HttpHeaders.LOCATION),
+                        (System.nanoTime() - start) / 1_000_000, null, uri.toString())))
+                .timeout(route.getResponseTimeout().plusSeconds(5))
+                .onErrorResume(e -> !(e instanceof com.relay.admin.AdminException),
+                        e -> Mono.just(new ProbeResult(false, null, null, null, null,
+                                (System.nanoTime() - start) / 1_000_000, rootMessage(e), uri.toString())));
+    }
+
+    public String trustDescription() {
+        return trustDescription;
     }
 
     public void onRequestBody(String id, byte[] chunk) {
@@ -239,6 +291,8 @@ public class ProxyExecutor {
     private void reject(RelayConnection conn, FrameHeader h, int status, String reason) {
         audit.info("DENY caller={} route={} {} {} status={} reason={}",
                 h.getCaller(), h.getRoute(), h.getMethod(), h.getPath(), status, reason);
+        auditBuffer.add(status == 403 ? "DENY" : "FAIL", h.getCaller(), h.getRoute(), h.getMethod(), h.getPath(),
+                status, null, null, status == 403 ? "forbidden_by_agent" : "rejected", reason);
         conn.send(Frame.error(h.getId(), status, reason));
     }
 

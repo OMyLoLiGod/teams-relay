@@ -19,12 +19,20 @@
 
     <properties>
         <java.version>21</java.version>
+        <!-- -Dfrontend.skip=true：不构建管理页面（没有 Node.js / 访问不了 npm 源时）。jar 照常可用，/admin/ 返回 404 -->
+        <frontend.skip>false</frontend.skip>
+        <frontend.dir>${project.basedir}/src/main/frontend</frontend.dir>
     </properties>
 
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webflux</artifactId>
+        </dependency>
+        <!-- 管理页面维护的 callers.yml / routes.yml（版本由 Spring Boot 管理的 Jackson BOM 决定） -->
+        <dependency>
+            <groupId>tools.jackson.dataformat</groupId>
+            <artifactId>jackson-dataformat-yaml</artifactId>
         </dependency>
         <dependency>
             <groupId>org.projectlombok</groupId>
@@ -41,6 +49,36 @@
     <build>
         <finalName>relay</finalName>
         <plugins>
+            <!-- 管理页面（React）：需要 Node.js 20+ 和 npm 源；输出到 target/classes/static/admin -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.0</version>
+                <executions>
+                    <execution>
+                        <id>frontend-install</id>
+                        <phase>process-classes</phase>
+                        <goals><goal>exec</goal></goals>
+                        <configuration>
+                            <skip>${frontend.skip}</skip>
+                            <executable>npm</executable>
+                            <workingDirectory>${frontend.dir}</workingDirectory>
+                            <arguments><argument>ci</argument><argument>--no-audit</argument><argument>--no-fund</argument></arguments>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>frontend-build</id>
+                        <phase>process-classes</phase>
+                        <goals><goal>exec</goal></goals>
+                        <configuration>
+                            <skip>${frontend.skip}</skip>
+                            <executable>npm</executable>
+                            <workingDirectory>${frontend.dir}</workingDirectory>
+                            <arguments><argument>run</argument><argument>build</argument></arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>

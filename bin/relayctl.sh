@@ -3,6 +3,7 @@
 # relay 启停脚本（Linux / macOS 通用，兼容 macOS 自带的 bash 3.2）
 #
 #   relayctl.sh <server|agent> <start|stop|restart|status|logs>
+#   relayctl.sh agent console        打开 Mac 本机管理控制台（macOS 上直接打开浏览器）
 #
 # 平时用 bin/server.sh 和 bin/agent.sh 即可，它们只是调用这个脚本。
 #
@@ -19,6 +20,8 @@
 #   START_TIMEOUT(默认 60 秒)  STOP_TIMEOUT(默认 30 秒)
 #   RELAY_CAFFEINATE=0         macOS 上 agent 默认用 caffeinate 阻止空闲休眠，设为 0 关闭
 #   RELAY_ALLOW_ROOT=1         允许以 root 启动（默认拒绝）
+#   RELAY_CONSOLE_PORT         agent 控制台端口（默认 8090，与 agent.yml 里的 server.port 一致）
+#   RELAY_CONSOLE_TOKEN_FILE   控制台令牌文件（默认 ~/.relay/console-token）
 #
 # 以运行服务的普通用户执行（Linux 上是 botuser：su - botuser 之后再执行），不要用 root。
 # 注意：和 systemd / launchd 二选一，不要同时用两种方式管理同一个进程。
@@ -27,8 +30,8 @@ set -u
 
 MODE=${1:-}
 CMD=${2:-}
-case "$MODE" in server|agent) ;; *) sed -n '3,25p' "$0"; exit 2 ;; esac
-case "$CMD" in start|stop|restart|status|logs) ;; *) sed -n '3,25p' "$0"; exit 2 ;; esac
+case "$MODE" in server|agent) ;; *) sed -n '3,28p' "$0"; exit 2 ;; esac
+case "$CMD" in start|stop|restart|status|logs|console) ;; *) sed -n '3,28p' "$0"; exit 2 ;; esac
 
 BIN_DIR=$(cd "$(dirname "$0")" && pwd)
 RELAY_HOME=${RELAY_HOME:-$(dirname "$BIN_DIR")}
@@ -231,10 +234,27 @@ do_status() {
   return 0
 }
 
+# Mac 本机控制台：令牌由 agent 首次启动时生成（~/.relay/console-token，600），放在地址的 # 后面，不会发给服务器端
+do_console() {
+  [ "$MODE" = agent ] || die "console is only available on the agent (Linux server: open /admin/ via nginx, see README)"
+  is_running || die "agent is not running: $BIN_DIR/agent.sh start"
+  tf=${RELAY_CONSOLE_TOKEN_FILE:-$HOME/.relay/console-token}
+  [ -r "$tf" ] || die "console token not found: $tf (is the console enabled? see README)"
+  token=$(tr -d ' \r\n' < "$tf")
+  url="http://127.0.0.1:${RELAY_CONSOLE_PORT:-8090}/admin/#token=$token"
+  if [ "$(uname -s)" = Darwin ] && [ -z "${RELAY_NO_BROWSER:-}" ]; then
+    open "$url" && say "opened the console in your browser"
+  else
+    say "open this URL in a browser on this machine (do not share it, it contains the console token):"
+    echo "  $url"
+  fi
+}
+
 case "$CMD" in
   start)   do_start ;;
   stop)    do_stop ;;
   restart) refuse_root; do_stop; do_start ;;
   status)  do_status ;;
   logs)    [ -f "$OUT" ] || die "no log yet: $OUT"; tail -n "${LINES:-200}" -f "$OUT" ;;
+  console) do_console ;;
 esac

@@ -38,6 +38,25 @@ public class AgentProperties {
 
     private CertExpiry certExpiry = new CertExpiry();
 
+    private Console console = new Console();
+
+    /**
+     * Mac 本机的管理控制台（http://127.0.0.1:8090/admin/）。只允许监听回环地址。
+     * 关闭：spring.main.web-application-type=none。
+     */
+    @Data
+    public static class Console {
+        /**
+         * 由控制台维护的白名单文件（相对路径相对于启动目录，即 ~/relay）。
+         * 文件存在时，白名单以它为准，agent.yml 里的 relay.agent.routes 不再生效。
+         */
+        private String routesFile = "routes.yml";
+        private String historyDir = "config-history";
+        private int historyKeep = 20;
+        /** 控制台访问令牌（首次启动时随机生成，权限 600）。bin/agent.sh console 会读取它并打开控制台。 */
+        private String tokenFile = System.getProperty("user.home") + "/.relay/console-token";
+    }
+
     /**
      * 证书到期提醒。检查范围：agent.p12（含证书链里的 CA）、agent 的 truststore、连接时 server 出示的证书链。
      * 提醒通过 agent 本地的消息出口（OneDrive / webhook）直接发往 Teams，不经过 server，所以证书过期、连不上 server 时也能发出。

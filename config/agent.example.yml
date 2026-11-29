@@ -154,6 +154,23 @@ relay:
       check-interval: 12h
       repeat-every: 24h         # 同一张证书最多每天提醒一次（agent 重启后会立即再提醒一次）
 
+    # ===================== 本机管理控制台 =====================
+    # 在 Mac 上运行 ~/relay/bin/agent.sh console 打开（http://127.0.0.1:8090/admin/）。
+    # 在控制台上第一次保存白名单时会生成 routes.yml，之后白名单以 routes.yml 为准，上面的 routes 不再生效。
+    console:
+      routes-file: routes.yml          # 相对 ~/relay
+      history-dir: config-history      # 历史版本和变更记录
+      history-keep: 20
+      # token-file: /Users/me/.relay/console-token   # 控制台令牌，首次启动时生成（600）
+
+# 控制台只能监听回环地址；不需要控制台时取消下面的注释
+server:
+  address: 127.0.0.1
+  port: 8090
+# spring:
+#   main:
+#     web-application-type: none
+
 logging:
   file:
     name: /Users/me/relay/logs/relay-agent.log

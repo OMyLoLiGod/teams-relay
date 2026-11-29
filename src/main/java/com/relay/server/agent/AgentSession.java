@@ -6,6 +6,7 @@ import com.relay.transport.RelayConnection;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -25,9 +26,14 @@ public class AgentSession {
     private final Instant connectedAt = Instant.now();
     @Getter
     private volatile String agentVersion;
+    /** agent 出示的客户端证书链（[0] 是 agent 证书）。 */
+    @Getter
+    private final List<X509Certificate> peerChain;
     private final Map<String, ServerStream> streams = new ConcurrentHashMap<>();
 
-    AgentSession(AgentHub hub, RelayConnection connection, String commonName, String remoteAddress) {
+    AgentSession(AgentHub hub, RelayConnection connection, String commonName, String remoteAddress,
+                 List<X509Certificate> peerChain) {
+        this.peerChain = peerChain == null ? List.of() : List.copyOf(peerChain);
         this.hub = hub;
         this.connection = connection;
         this.commonName = commonName;

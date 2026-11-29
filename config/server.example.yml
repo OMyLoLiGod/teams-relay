@@ -25,6 +25,7 @@ relay:
     # 允许调用的本机服务。每个服务一个令牌，请求头 X-Relay-Token: <token>
     # 推荐只存令牌的 SHA-256：  echo -n '<token>' | sha256sum
     # 生成令牌：               openssl rand -hex 24
+    # 注意：启用管理页面后，在页面上第一次保存调用方时会生成 callers.yml，之后以 callers.yml 为准，下面这段不再生效。
     callers:
       # 统一安全看板：拉取各平台数据 + 发同步失败/高危问题的通知
       - name: security-dashboard
@@ -39,6 +40,19 @@ relay:
       # - name: some-tool
       #   token: ${SOME_TOOL_TOKEN}    # 也可以直接写明文令牌（不推荐）
       #   routes: ["*"]
+
+    # 管理页面 http://127.0.0.1:8080/admin/（对外访问通过 nginx，见 README）。不配置 users 时页面关闭。
+    admin:
+      users:
+        - name: ops-admin                                # 显示在变更记录里的操作人
+          token-sha256: ${ADMIN_OPS_TOKEN_SHA256}        # 令牌生成方式同上
+          role: admin                                    # admin：可以修改调用方；viewer：只读
+        # - name: dashboard-dev
+        #   token-sha256: ${ADMIN_VIEWER_TOKEN_SHA256}
+        #   role: viewer
+      callers-file: callers.yml      # 页面维护的调用方文件（相对 ~/relay）
+      history-dir: config-history    # 历史版本和变更记录
+      history-keep: 20
 
     proxy:
       # 等 agent 返回响应头的最长时间（大文件 body 的传输时间不算在内）

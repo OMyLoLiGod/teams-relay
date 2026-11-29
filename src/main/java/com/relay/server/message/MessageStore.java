@@ -51,6 +51,11 @@ public class MessageStore {
         return Optional.ofNullable(messages.get(id));
     }
 
+    /** 当前所有消息的快照（管理页面用），按创建时间排列。 */
+    public synchronized List<StoredMessage> snapshot() {
+        return new ArrayList<>(messages.values());
+    }
+
     public synchronized long count(Status... statuses) {
         Set<Status> wanted = EnumSet.of(statuses[0], statuses);
         return messages.values().stream().filter(m -> wanted.contains(m.status())).count();

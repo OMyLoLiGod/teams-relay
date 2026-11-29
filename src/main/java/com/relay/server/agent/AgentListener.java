@@ -65,7 +65,8 @@ public class AgentListener implements SmartLifecycle {
             return res.status(403).send();
         }
         TlsSupport.warnIfExpiringSoon(peer, "agent");
-        return res.sendWebsocket((in, out) -> hub.attach(in, out, cn, remote),
+        java.util.List<X509Certificate> chain = TlsSupport.peerCertificateChain(req);
+        return res.sendWebsocket((in, out) -> hub.attach(in, out, cn, remote, chain),
                 WebsocketServerSpec.builder().maxFramePayloadLength(Protocol.MAX_FRAME_BYTES).build());
     }
 

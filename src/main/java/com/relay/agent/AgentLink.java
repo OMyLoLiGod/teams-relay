@@ -1,6 +1,7 @@
 package com.relay.agent;
 
 import com.relay.agent.proxy.ProxyExecutor;
+import com.relay.agent.proxy.RouteStore;
 import com.relay.agent.sink.MessageSink;
 import com.relay.protocol.Frame;
 import com.relay.protocol.FrameHeader;
@@ -33,6 +34,7 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,6 +55,18 @@ public class AgentLink implements SmartLifecycle {
     private final AgentProperties props;
     private final ProxyExecutor proxy;
     private final MessageSink sink;
+    private final RouteStore routes;
+
+    /** 连接状态（控制台展示用）。 */
+    public record LinkState(boolean connected, String serverUrl, Instant connectedAt, Instant lastDisconnectAt,
+                            String lastDisconnectReason, Instant lastErrorAt, String lastError) {
+    }
+
+    private volatile Instant connectedAt;
+    private volatile Instant lastDisconnectAt;
+    private volatile String lastDisconnectReason;
+    private volatile Instant lastErrorAt;
+    private volatile String lastError;
 
     /** 最近送达的消息 id，用于去重（ACK 丢失后 server 重发）。 */
     private final Map<String, Boolean> delivered = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, false) {
@@ -103,6 +117,8 @@ public class AgentLink implements SmartLifecycle {
         backoff = props.getReconnectMin();
         loop = Mono.defer(this::connectOnce)
                 .onErrorResume(e -> {
+                    lastErrorAt = Instant.now();
+                    lastError = rootCause(e);
                     log.warn("connection to {} failed: {}", url, rootCause(e));
                     return Mono.empty();
                 })
@@ -114,6 +130,7 @@ public class AgentLink implements SmartLifecycle {
                 .repeat(() -> running)
                 .subscribe();
 
+        routes.onChange(this::reportStatus);
         Duration interval = props.getSink().getOnedrive().getCheckInterval();
         statusTicker = Flux.interval(interval, interval).subscribe(t -> reportStatus());
     }
@@ -150,6 +167,9 @@ public class AgentLink implements SmartLifecycle {
                     proxy.cancelAll(conn);
                     if (current == conn) {
                         current = null;
+                        connectedAt = null;
+                        lastDisconnectAt = Instant.now();
+                        lastDisconnectReason = conn.getCloseReason() == null ? "connection lost (" + sig + ")" : conn.getCloseReason();
                     }
                     log.warn("disconnected from server: {}",
                             conn.getCloseReason() == null ? "connection lost (" + sig + ")" : conn.getCloseReason());
@@ -171,6 +191,8 @@ public class AgentLink implements SmartLifecycle {
         FrameHeader h = f.header();
         switch (f.type()) {
             case HELLO_OK -> {
+                connectedAt = Instant.now();
+                lastError = null;
                 log.info("connected to server {} (protocol {})", props.getServerUrl(), h.getProtocol());
                 reportStatus();
             }
@@ -212,14 +234,25 @@ public class AgentLink implements SmartLifecycle {
         conn.send(Frame.of(FrameType.MSG_ACK, FrameHeader.id(id).setOk(ok).setError(error)));
     }
 
+    /** 上报 OneDrive 积压情况和白名单摘要（定时、连上时、白名单修改后）。 */
     private void reportStatus() {
         RelayConnection conn = current;
-        MessageSink.OutboxStatus st = sink.status();
-        if (conn != null && st != null) {
-            conn.send(Frame.of(FrameType.AGENT_STATUS, new FrameHeader()
-                    .setStuckFiles(st.stuckFiles())
-                    .setOldestStuckSeconds(st.oldestStuckSeconds())));
+        if (conn == null) {
+            return;
         }
+        MessageSink.OutboxStatus st = sink.status();
+        FrameHeader h = new FrameHeader()
+                .setRouteSummaries(routes.summaries())
+                .setRoutesSource(routes.managedByFile() ? "routes.yml" : "agent.yml");
+        if (st != null) {
+            h.setStuckFiles(st.stuckFiles()).setOldestStuckSeconds(st.oldestStuckSeconds());
+        }
+        conn.send(Frame.of(FrameType.AGENT_STATUS, h));
+    }
+
+    public LinkState state() {
+        return new LinkState(current != null && connectedAt != null, props.getServerUrl(), connectedAt,
+                lastDisconnectAt, lastDisconnectReason, lastErrorAt, lastError);
     }
 
     /**

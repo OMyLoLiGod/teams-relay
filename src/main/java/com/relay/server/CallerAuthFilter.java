@@ -1,5 +1,6 @@
 package com.relay.server;
 
+import com.relay.admin.AuditBuffer;
 import com.relay.protocol.Protocol;
 import com.relay.server.ServerProperties.Caller;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,7 @@ public class CallerAuthFilter implements WebFilter {
     public static final String CALLER_ATTR = "relay.caller";
 
     private final CallerRegistry callers;
+    private final AuditBuffer auditBuffer;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
@@ -37,6 +39,8 @@ public class CallerAuthFilter implements WebFilter {
         String token = exchange.getRequest().getHeaders().getFirst(Protocol.CALLER_TOKEN_HEADER);
         Caller caller = callers.authenticate(token).orElse(null);
         if (caller == null) {
+            auditBuffer.add("UNAUTHORIZED", "-", null, exchange.getRequest().getMethod().name(), path, 401,
+                    null, null, "unauthorized", token == null ? "missing token" : "invalid token");
             var response = exchange.getResponse();
             response.setStatusCode(HttpStatus.UNAUTHORIZED);
             response.getHeaders().setContentType(MediaType.APPLICATION_JSON);

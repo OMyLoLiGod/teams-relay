@@ -17,6 +17,33 @@ public class ServerProperties {
     private List<Caller> callers = new ArrayList<>();
     private Proxy proxy = new Proxy();
     private Messages messages = new Messages();
+    private Admin admin = new Admin();
+
+    /**
+     * 管理页面（/admin/）。没有配置任何 users 时，管理页面和 /admin/api/** 全部返回 404。
+     */
+    @Data
+    public static class Admin {
+        private List<AdminUser> users = new ArrayList<>();
+        /**
+         * 由管理页面维护的调用方文件（相对路径相对于启动目录，即 ~/relay）。
+         * 文件存在时，调用方以它为准，server.yml 里的 relay.server.callers 不再生效。
+         */
+        private String callersFile = "callers.yml";
+        /** 历史版本和变更记录的目录。 */
+        private String historyDir = "config-history";
+        private int historyKeep = 20;
+    }
+
+    @Data
+    public static class AdminUser {
+        private String name;
+        /** 令牌的 SHA-256（hex），和 token 二选一。 */
+        private String tokenSha256;
+        private String token;
+        /** admin：可以修改调用方；viewer：只读。 */
+        private String role = "admin";
+    }
 
     /** 给 Mac agent 用的 mTLS WebSocket 监听端口（与对本机服务的 HTTP API 端口分开）。 */
     @Data
@@ -33,6 +60,8 @@ public class ServerProperties {
     @Data
     public static class Caller {
         private String name;
+        /** 说明（哪个服务、负责人），只用于展示。 */
+        private String description;
         /** 明文令牌（建议用环境变量注入），和 tokenSha256 二选一。 */
         private String token;
         /** 令牌的 SHA-256（hex）：echo -n 'token' | sha256sum */

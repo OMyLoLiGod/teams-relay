@@ -1,0 +1,10 @@
+# agent（Mac）默认配置。部署时用 --spring.config.additional-location 覆盖，见 config/agent.example.yml
+server:
+  # 本机管理控制台：只允许回环地址（不是回环地址时 agent 拒绝启动）
+  address: 127.0.0.1
+  port: 8090
+
+spring:
+  web:
+    error:
+      include-message: always
