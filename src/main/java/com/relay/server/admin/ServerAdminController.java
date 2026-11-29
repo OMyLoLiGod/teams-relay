@@ -56,11 +56,18 @@ public class ServerAdminController {
     private final MessageStore store;
     private final AuditBuffer auditBuffer;
     private final CallerAdminService callers;
+    private final AdminAuthFilter adminAuth;
 
     @Value("${server.address:127.0.0.1}")
     private String httpAddress;
     @Value("${server.port:8080}")
     private int httpPort;
+
+    /** No authentication: lets the login page show the right instructions. */
+    @GetMapping("/info")
+    public Map<String, Object> info() {
+        return Map.of("mode", "server", "enabled", adminAuth.enabled());
+    }
 
     @GetMapping("/me")
     public Map<String, Object> me(ServerWebExchange ex) {

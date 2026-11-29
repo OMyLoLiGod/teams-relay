@@ -150,29 +150,74 @@ export default function App() {
   )
 }
 
+interface Info {
+  mode: 'server' | 'agent'
+  enabled: boolean
+}
+
+const SHA256 = /^[0-9a-fA-F]{64}$/
+
 function Login({ error, onLogin }: { error: string | null; onLogin: (token: string) => void }) {
   const [token, setTok] = useState('')
+  const [info, setInfo] = useState<Info | null>(null)
+  useEffect(() => {
+    get<Info>('info').then(setInfo).catch(() => setInfo(null))
+  }, [])
+  const looksLikeDigest = SHA256.test(token.trim())
+  const submit = () => token.trim() && !looksLikeDigest && onLogin(token.trim())
+
   return (
     <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#f5f5f5', padding: 16 }}>
-      <Card title={t('Relay admin', 'Relay 管理')} extra={<LangSwitch />} style={{ width: 440, maxWidth: '100%' }}>
+      <Card
+        title={info?.mode === 'agent' ? t('Relay — Mac local console', 'Relay — Mac 本机控制台')
+          : info?.mode === 'server' ? t('Relay — server admin', 'Relay — server 管理页面') : t('Relay admin', 'Relay 管理')}
+        extra={<LangSwitch />}
+        style={{ width: 480, maxWidth: '100%' }}
+      >
         <Space orientation="vertical" style={{ width: '100%' }}>
           {error && <Alert type="error" title={error} showIcon />}
-          <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            {t('Linux server: enter your admin token (relay.server.admin.users in server.yml).',
-              'Linux server：输入管理员令牌（server.yml 的 relay.server.admin.users）。')}
-            <br />
-            {t('Mac local console: run ', 'Mac 本机控制台：在 Mac 上运行 ')}
-            <Typography.Text code>~/relay/bin/agent.sh console</Typography.Text>
-            {t(' on the Mac to open it.', ' 自动打开。')}
-          </Typography.Paragraph>
+          {info?.mode === 'server' && !info.enabled && (
+            <Alert type="warning" showIcon title={t('The admin UI is not enabled on this server', '这台 server 没有启用管理页面')}
+              description={t('Add relay.server.admin.users to server.yml and restart the server (see README section 9).',
+                '在 server.yml 里配置 relay.server.admin.users 后重启 server（见 README 第 9 节）。')} />
+          )}
+          {info?.mode !== 'agent' && (
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              {t('Enter your admin token: the token itself, as given to you by the relay admin (a long random string, e.g. from openssl rand -hex 24).',
+                '输入管理员令牌：relay 管理员交给你的令牌原文（一长串随机字符，例如用 openssl rand -hex 24 生成的）。')}
+              <br />
+              {t('Not the user name, and not the token-sha256 value in server.yml — the server only stores that digest, it cannot be used to log in.',
+                '不是用户名，也不是 server.yml 里的 token-sha256 —— 那是令牌的摘要，服务器只存摘要，不能用来登录。')}
+            </Typography.Paragraph>
+          )}
+          {info?.mode !== 'server' && (
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              {info?.mode === 'agent'
+                ? t('This is the Mac local console. Run this on the Mac to open it with the token filled in:',
+                  '这是 Mac 本机控制台。在这台 Mac 上运行下面的命令，会自动带上令牌打开：')
+                : t('Mac local console: run this on the Mac to open it with the token filled in:',
+                  'Mac 本机控制台：在 Mac 上运行下面的命令，会自动带上令牌打开：')}
+              <br />
+              <Typography.Text code>~/relay/bin/agent.sh console</Typography.Text>
+              <br />
+              {t('Or paste the content of ~/.relay/console-token. The server admin token does not work here.',
+                '也可以粘贴 ~/.relay/console-token 文件的内容。server 的管理员令牌在这里无效。')}
+            </Typography.Paragraph>
+          )}
           <Input.Password
-            placeholder={t('Token', '令牌')}
+            placeholder={info?.mode === 'agent' ? t('Console token', '控制台令牌') : t('Admin token', '管理员令牌')}
             value={token}
+            status={looksLikeDigest ? 'warning' : undefined}
             onChange={(e) => setTok(e.target.value)}
-            onPressEnter={() => token.trim() && onLogin(token.trim())}
+            onPressEnter={submit}
             autoFocus
           />
-          <Button type="primary" block disabled={!token.trim()} onClick={() => onLogin(token.trim())}>
+          {looksLikeDigest && (
+            <Alert type="warning" showIcon
+              title={t('This looks like a SHA-256 digest (64 hex characters), e.g. the token-sha256 value from server.yml. Enter the original token instead.',
+                '这看起来是 SHA-256 摘要（64 位十六进制），比如 server.yml 里的 token-sha256。请输入令牌原文。')} />
+          )}
+          <Button type="primary" block disabled={!token.trim() || looksLikeDigest} onClick={submit}>
             {t('Log in', '登录')}
           </Button>
         </Space>

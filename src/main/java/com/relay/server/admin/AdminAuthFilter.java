@@ -74,11 +74,18 @@ public class AdminAuthFilter implements WebFilter {
         }
     }
 
+    public boolean enabled() {
+        return !users.isEmpty();
+    }
+
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         String path = exchange.getRequest().getPath().value();
         if (!path.startsWith("/admin/api/")) {
             return chain.filter(exchange);
+        }
+        if (path.equals("/admin/api/info") && exchange.getRequest().getMethod() == HttpMethod.GET) {
+            return chain.filter(exchange);   // login page: which console is this (no secrets)
         }
         if (users.isEmpty()) {
             return reject(exchange, HttpStatus.NOT_FOUND, "admin_disabled",

@@ -54,6 +54,12 @@ public class AgentAdminController {
     private final MessageSink sink;
     private final AuditBuffer auditBuffer;
 
+    /** No authentication: lets the login page show the right instructions. */
+    @GetMapping("/info")
+    public Map<String, Object> info() {
+        return Map.of("mode", "agent", "enabled", true);
+    }
+
     @GetMapping("/me")
     public Map<String, Object> me(ServerWebExchange ex) {
         AdminPrincipal who = principal(ex);

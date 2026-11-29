@@ -86,6 +86,9 @@ public class ConsoleAuthFilter implements WebFilter {
         if (!path.startsWith("/admin/api/")) {
             return chain.filter(exchange);
         }
+        if (path.equals("/admin/api/info") && exchange.getRequest().getMethod() == HttpMethod.GET) {
+            return chain.filter(exchange);   // login page: which console is this (no secrets)
+        }
         HttpMethod m = exchange.getRequest().getMethod();
         String origin = exchange.getRequest().getHeaders().getOrigin();
         if (origin != null && !(m == HttpMethod.GET || m == HttpMethod.HEAD) && !sameOrigin(origin, exchange)) {
