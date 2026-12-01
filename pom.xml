@@ -15,7 +15,7 @@
     <artifactId>relay</artifactId>
     <version>1.0.0</version>
     <name>relay</name>
-    <description>Linux server / Mac agent relay: Teams messages + internal API forwarding over one mTLS WebSocket</description>
+    <description>Linux server / Mac agent relay: Teams messages over one mTLS WebSocket</description>
 
     <properties>
         <java.version>21</java.version>

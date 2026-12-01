@@ -16,7 +16,7 @@ import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
 
-/** /proxy/** 和 /api/**（/api/status 除外）都必须带 X-Relay-Token。 */
+/** /api/**（/api/status 除外）都必须带 X-Relay-Token。 */
 @Component
 @Profile("server")
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -30,7 +30,7 @@ public class CallerAuthFilter implements WebFilter {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         String path = exchange.getRequest().getPath().value();
-        boolean protectedPath = path.startsWith("/proxy/") || (path.startsWith("/api/") && !path.equals("/api/status"));
+        boolean protectedPath = path.startsWith("/api/") && !path.equals("/api/status");
         if (!protectedPath) {
             return chain.filter(exchange);
         }

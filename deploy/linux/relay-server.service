@@ -5,7 +5,7 @@
 # 和 bin/server.sh 二选一，不要两种方式同时管理同一个进程。
 # 下面的 /home/botuser/relay 和 java 路径请按实际情况修改（java 路径：su - botuser 后执行 readlink -f "$(command -v java)"）。
 [Unit]
-Description=relay server (Teams messages + security platform API gateway via Mac agent)
+Description=relay server (Teams messages via Mac agent)
 After=network-online.target
 Wants=network-online.target
 

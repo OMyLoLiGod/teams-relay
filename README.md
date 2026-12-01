@@ -1,24 +1,17 @@
 # relay
 
-公司网络分成服务器网段和办公网两部分：
-- 服务器网段访问不了 Teams；
-- 安全平台（Black Duck、Coverity、Contrast、SonarQube）和 Jenkins 只对办公网开放，而且受 license 限制，不是每个人都能登录。
+服务器网段访问不了 Teams。relay 让服务器上的服务也能往 Teams 群里发消息：它运行在办公网的一台 Mac 上，由 Mac 主动连接服务器。
 
-统一安全看板部署在服务器上：它用集成账号通过 API 拉取各平台的数据，按 service 和负责人展示，让每个人都能看到自己负责的 service 有哪些问题。
-
-relay 是看板（以及服务器上其他服务）和办公网之间的数据网关。它运行在办公网的一台 Mac 上，由 Mac 主动连接服务器，有两项功能：
-
-- **发 Teams 消息**：服务调用本机 API → Mac 写入 OneDrive（或调用 Teams Workflow webhook）→ Power Automate 发到指定群。
-- **转发安全平台 API**：看板调用 `http://127.0.0.1:8080/proxy/<路由>/...` → Mac 按**白名单**（默认只读）调用 Black Duck、Coverity、Contrast、SonarQube、Jenkins 等平台，响应原样返回。
+服务调用本机 API `http://127.0.0.1:8080/api/messages` → server 排队 → 通过 mTLS 连接推给 Mac agent → agent 写入 OneDrive（或调用 Teams Workflow webhook）→ Power Automate 发到指定群。
 
 ```
 Linux                                                       Mac
 ┌───────────────────────────────┐                     ┌──────────────────────────────┐
 │ 服务A/B/C                      │                     │ relay agent                  │
-│   │ HTTP + X-Relay-Token       │   mTLS WebSocket    │  ├─ 白名单 → 内部 API ───────┼──▶ Jenkins / Sonar / Blackduck ...
-│   ▼                            │◀────────────────────┤  │   (流式、多路复用)        │
-│ relay server 127.0.0.1:8080    │  (Mac 主动连接      │  └─ 消息 → OneDrive outbox ─┼──▶ OneDrive ─▶ Power Automate ─▶ Teams
-│   + mTLS 监听 0.0.0.0:8443      │   Linux:8443)       │        (或 Teams webhook)    │
+│   │ HTTP + X-Relay-Token       │   mTLS WebSocket    │                              │
+│   ▼                            │◀────────────────────┤  消息 → OneDrive outbox ────┼──▶ OneDrive ─▶ Power Automate ─▶ Teams
+│ relay server 127.0.0.1:8080    │  (Mac 主动连接      │        (或 Teams webhook)    │
+│   + mTLS 监听 0.0.0.0:8443      │   Linux:8443)       │                              │
 └───────────────────────────────┘                     └──────────────────────────────┘
 ```
 
@@ -31,11 +24,11 @@ Linux                                                       Mac
 ```
 src/main/java/com/relay/
   protocol/   两端共享的帧协议（类型、头部 JSON、编解码）
-  transport/  WebSocket 连接、多路复用、流控（FlowCredit / InboundBody）
+  transport/  WebSocket 连接、心跳
   tls/        keystore 加载、证书 CN 校验、到期提醒
-  server/     Linux 端：调用方认证、/proxy 转发、消息队列、agent 管理
-  agent/      Mac 端：连接/重连、白名单执行、消息出口（OneDrive / webhook）
-config/       server.example.yml、agent.example.yml（含五个内部系统的路由示例）
+  server/     Linux 端：调用方认证、消息队列、agent 管理
+  agent/      Mac 端：连接/重连、消息出口（OneDrive / webhook）、证书到期提醒
+config/       server.example.yml、agent.example.yml
 bin/          server.sh、agent.sh（start|stop|restart|status|logs），relayctl.sh（共用实现）
 deploy/       linux/（systemd 备用、server.env 模板）、mac/（launchd plist、agent.env 模板）
 scripts/      gen-certs.sh（mTLS 证书）
@@ -43,7 +36,6 @@ src/assembly/ 两个部署包（server / agent tar.gz）的打包描述：文件
 docs/
   mtls.md              证书生成、分发、续期、排错的详细步骤
   teams-alert-api.md   【给业务服务】如何发 Teams 告警（可直接交给 Claude 改服务）
-  api-forwarding.md    【给安全看板】如何通过 relay 拉取 Black Duck / Coverity / Contrast / SonarQube / Jenkins 的数据
 ```
 
 ## 1. 构建
@@ -186,8 +178,7 @@ tail -f ~/relay/logs/relay-agent.log         # 看到 "connected to server ..." 
 在 macOS 上用脚本启动时，会自动附带 `caffeinate -i -w <pid>`，agent 运行期间阻止系统空闲休眠。设置 `RELAY_CAFFEINATE=0` 可以关掉。
 
 - JDK 路径：`/usr/libexec/java_home -v 21`
-- 内部平台的证书一般由公司根 CA 签发。默认（`upstream-tls.enabled: false`）使用 **Mac 上运行 agent 的那个 JDK** 的 cacerts。公司根 CA 已经导入这个 cacerts 的话，不需要额外配置。启动日志 `upstream TLS trust: JVM default <路径>` 会打出实际读取的文件；再配上 `expect-ca-subject`，找不到这张 CA 时会直接打 ERROR。要单独指定一个 truststore 时，把开关改成 `true`，详见 `agent.example.yml`。
-- Mac 休眠或断网时：消息在 Linux 上排队（重启 server 前不会丢），转发请求立即返回 503。两种方式都会用 `caffeinate -i` 阻止空闲休眠，但合盖仍然会休眠。
+- Mac 休眠或断网时：消息在 Linux 上排队（重启 server 前不会丢）。两种方式都会用 `caffeinate -i` 阻止空闲休眠，但合盖仍然会休眠。
 - 同一台 Mac 只能运行一个 agent（文件锁 `~/.relay/agent.lock`）。
 
 ## 5. Power Automate（OneDrive → Teams）
@@ -226,10 +217,9 @@ agent 把每条消息写成 OneDrive 目录下的一个 JSON 文件：
 
 ## 6. 调用方式
 
-业务服务的接入说明是两份独立文档，可以直接交给 Claude 去改对应的服务：
+业务服务的接入说明是一份独立文档，可以直接交给 Claude 去改对应的服务：
 
 - **[docs/teams-alert-api.md](docs/teams-alert-api.md)**：发 Teams 告警。包括接口、错误处理和重试规则，以及 Java、Python、Shell 客户端示例。
-- **[docs/api-forwarding.md](docs/api-forwarding.md)**：安全看板拉取各平台数据。包括架构约束（定时同步、本地存储，不实时穿透）、URL 改法、只读路由表、各平台取数示例、同步任务示例和错误处理。
 
 下面是简要说明。
 
@@ -254,78 +244,29 @@ curl -s -H "X-Relay-Token: $TOKEN" http://127.0.0.1:8080/api/messages/<id>
 
 > 在 Windows 命令行里直接用 `-d '中文'` 时，参数可能会被转成 GBK。中文内容请用 `--data-binary @file.json` 发送 UTF-8 文件。Linux 和 Mac 不受影响。
 
-### 拉取安全平台数据
-
-把原来的地址前缀换掉即可，method、路径、查询串、请求头、请求体都会原样转发。看板应该由后台定时任务拉取数据存进本地库，不要在用户请求里实时调用（原因见 [docs/api-forwarding.md](docs/api-forwarding.md) 第 1 节）。
-
-```bash
-# 原来：https://sonar.internal.company.com/api/measures/component?...
-curl -s -H "X-Relay-Token: $TOKEN" -H "Authorization: Bearer $SONAR_TOKEN" \
-  "http://127.0.0.1:8080/proxy/sonarqube/api/measures/component?component=foo&metricKeys=vulnerabilities,security_hotspots"
-
-# Black Duck：换 token 是白名单里唯一允许的 POST
-curl -s -X POST -H "X-Relay-Token: $TOKEN" -H "Authorization: token $BLACKDUCK_API_TOKEN" \
-  http://127.0.0.1:8080/proxy/blackduck/api/tokens/authenticate
-```
-
-转发链路自身出错时返回 JSON，并带 `X-Relay-Error` 头，便于和上游返回的错误区分：
-
-| 状态码 | `error` | 含义 |
-|---|---|---|
-| 401 | `unauthorized` | 缺少令牌或令牌错误 |
-| 403 | `forbidden` | 这个调用方不允许使用该路由（server 侧的 `callers[].routes`） |
-| 403 | `forbidden_by_agent` | agent 白名单拒绝：路由不存在、方法不允许、路径被禁止、可疑路径 |
-| 413 | `agent_error` | 请求体超过路由的 `max-request-body` |
-| 429 | `agent_error` | 超过路由的 `max-concurrent` |
-| 502 | `agent_error` | agent 连不上上游 |
-| 503 | `agent_unavailable` | Mac agent 不在线（转发请求不排队） |
-| 504 | `upstream_timeout` / `agent_timeout` | 上游超过 `response-timeout` / agent 超时 |
-
-### 白名单
-
-白名单只配置在 **Mac 端**（`relay.agent.routes`）。server 只能指定路由名，不能指定任意 URL。每个请求依次检查：
-
-1. 方法是否在 `allow-methods` 中（默认只有 GET 和 HEAD）；
-2. 路径做一次百分号解码，然后拒绝包含 `..`、`//`、`\`、`;`、残留 `%`（二次编码）或控制字符的路径；
-3. 匹配到任何一条 `deny-paths` 就拒绝（大小写不敏感，所以 `/SCRIPT`、`/%73cript` 都能拦住）；
-4. 如果配置了 `allow-paths`，必须至少匹配其中一条；
-5. 如果这个方法配置了 `method-paths`，路径必须匹配其中一条。例如 `POST: [/api/tokens/authenticate]` 表示 POST 只能用来换 token，其余接口仍然只能读。
-
-示例配置是**只读**的：所有平台只开放 GET 和 HEAD，再按 `method-paths` 单独开放查询用的 POST（Black Duck 换 token、Coverity 的 issue 查询）。新增平台或接口时只改 `agent.yml`，不需要改代码。server 端的 `callers[].routes` 还控制哪个调用方能用哪条路由。
-
-其他按路由配置的项：`strip-headers` / `inject-headers`（凭证可以只放在 Mac 上）、`rewrite-location`、`rewrite-body-urls`（Blackduck、Jenkins 这类在 JSON 里返回绝对 URL 的系统）、`response-timeout`、`max-request-body`、`max-concurrent`。
-
 ## 7. 语义与限制
 
 - **消息队列在内存里**：server 重启会丢失未送达的消息（这是有意的取舍）。Mac 离线不会丢消息，消息会排队，最多保留 `ttl`（默认 24 小时）。
 - **投递是"至少一次"**：如果 ACK 丢失，消息会被重发。agent 会按消息 id 去重（记住最近 1 万条），所以正常情况下不会重复。但如果 agent 在写完文件、发出 ACK 之前重启，可能会多发一条。
-- **转发不排队**：Mac 不在线时立即返回 503，不会自动重试。看板应该定时同步、保留上一次的数据，所以 Mac 短暂离线时，看板只是数据旧一些。
-- **流式传输与流控**：请求体和响应体都按 64KB 分块传输，每个流有独立的 1MB 窗口。慢的调用方只会拖慢自己的请求，不会让两端内存暴涨，也不会阻塞其他请求。
 - 调用方认证只认 `X-Relay-Token` 请求头。
-- 不支持通过代理做 WebSocket 或 HTTP upgrade，上游只支持 HTTP/1.1。
-- `rewrite-body-urls` 需要把整个 JSON 响应读进内存，上限 32MB（`relay.server.proxy.rewrite-max-body`）。
 - 同时只允许一个 agent。如果有第二个合法 agent 连上来，会把前一个顶掉。
 
 ## 8. 运维
 
-- `GET http://127.0.0.1:8080/api/status`（不需要令牌）：agent 是否在线、连接时间、在途转发数、各状态的消息数、OneDrive outbox 积压情况。
-- 审计日志（logger `relay.audit`）：每个转发请求都会记录 caller、路由、method、路径、状态码、字节数、耗时。拒绝的请求记为 `DENY` 并带上原因。两端都会记录。
+- `GET http://127.0.0.1:8080/api/status`（不需要令牌）：agent 是否在线、连接时间、各状态的消息数、OneDrive outbox 积压情况。
 - **证书到期提醒**：Mac 端每 12 小时检查 agent 证书、server 证书和 CA。剩余不到 30 天时，发到 `relay.agent.cert-expiry.alert-target` 指定的 Teams 群，不到 7 天升为紧急。这个提醒不经过 server，连不上 server 时也能发。两端启动时还会把每张证书的有效期打到日志里。详见 [docs/mtls.md](docs/mtls.md) 的"到期提醒"。
 - agent 断线后会自动重连（1s 起指数退避，最长 60s）。连接 60 秒无任何帧会判定为僵尸连接并主动断开。
 
 ## 9. 测试情况
 
-在本机（Windows，JDK 21）用一个模拟的内部 API 做了端到端测试，server 和 agent 是两个独立进程，走真实的 mTLS 连接：
+在本机（Windows，JDK 21）做了端到端测试，server 和 agent 是两个独立进程，走真实的 mTLS 连接：
 
 - **消息**：agent 离线时排队、连上后送达；幂等键；参数校验；调用方权限；OneDrive 文件内容（UTF-8、ISO 时间）；webhook 出口发出 Adaptive Card；webhook 返回 404 后按退避重试。
-- **转发**：路径和查询串原样保留；请求头透传、剥离和注入；`Location` 和 JSON 响应体改写（包括 `\/` 转义形式）；七种路径绕过写法全部被拦截；方法限制、`allow-paths`、`method-paths`（POST 只放行指定路径）、调用方 ACL；上游超时返回 504；上游 404 原样返回。
-- **大文件和流控**：150MB 上传、chunked 上传、300MB 下载，sha256 全部一致（约 260MB/s）。调用方限速 2MB/s 下载 300MB 时，两端 GC 后的堆只增加约 4MB；同时其他请求的延迟约 5ms。20 个并发请求按 `max-concurrent` 正确返回 429；调用方断开后，agent 立即取消上游调用。
 - **mTLS**：不带证书、其他 CA 签发的证书、CN 不对的证书、服务器名不匹配，全部被拒绝（详见 docs/mtls.md）。
 - **可靠性**：agent 单实例锁；server 重启后 agent 按指数退避自动重连。
 - **启停脚本**：start、重复 start、status（返回码 3 表示没在运行）、restart 后 agent 自动重连、stop；密码错误导致启动失败时，打印根因并返回 1；pid 文件残留时能正确识别。在 Git Bash 下测试，SIGTERM 优雅关闭这一项需要在 Linux 或 Mac 上再确认。
 - **证书到期提醒**：用有效期 5 天的 server/agent 证书和 20 天的 CA 测试，三张证书各发了一条 Teams 提醒（server 和 agent 证书是 error，CA 是 warning）。检查间隔设为 5 秒，`repeat-every` 设为 24 小时时，重复检查不会重复提醒。server 不在线时重启 agent，仍然能用缓存的证书链提醒 server 证书。
 - **虚拟线程**：运行期间没有普通的 boundedElastic 线程，写文件的操作跑在虚拟线程上。
-- **看板同步示例**（docs/api-forwarding.md 第 5、7 节的代码）：通过 relay 对一个仿 Black Duck 的模拟服务实际跑通。token 只换一次，250 个项目分 3 页拉完，响应里的 href 已改写成代理地址；向白名单外的路径发 POST 被拦截；平台自己的 401 原样返回，不带 `X-Relay-Error`。
-- **接入文档里的示例**：Java 示例在 Spring 7 下编译通过。`TeamsAlertClient` 实测了四种情况：relay 不在线时重试 3 次后放弃且不抛异常；令牌为空时不发请求；重复的 key 只入队一次、text 被截断；令牌错误时不重试。Python 告警示例在一个 requests 替身上跑通；Python 转发示例和 Shell 示例只做了语法检查（本机没有 requests 和 jq）。
+- **接入文档里的示例**：Java 示例在 Spring 7 下编译通过。`TeamsAlertClient` 实测了四种情况：relay 不在线时重试 3 次后放弃且不抛异常；令牌为空时不发请求；重复的 key 只入队一次、text 被截断；令牌错误时不重试。Python 告警示例在一个 requests 替身上跑通；Shell 示例只做了语法检查（本机没有 jq）。
 
-没有单元测试，也没有在真实的 macOS、OneDrive、Power Automate 和公司内部系统上测过。第一次部署时请按第 5 节逐项确认。
+没有单元测试，也没有在真实的 macOS、OneDrive 和 Power Automate 上测过。第一次部署时请按第 5 节逐项确认。

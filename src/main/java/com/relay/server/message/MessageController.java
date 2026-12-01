@@ -73,7 +73,6 @@ public class MessageController {
             agent.put("remoteAddress", s.getRemoteAddress());
             agent.put("version", s.getAgentVersion());
             agent.put("connectedAt", s.getConnectedAt().toString());
-            agent.put("activeProxyStreams", s.activeStreams());
         }
         body.put("agent", agent);
         body.put("messages", store.countsByStatus());

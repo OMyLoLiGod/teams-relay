@@ -57,7 +57,6 @@
             <outputDirectory>docs</outputDirectory>
             <includes>
                 <include>teams-alert-api.md</include>
-                <include>api-forwarding.md</include>
                 <include>mtls.md</include>
             </includes>
             <fileMode>0644</fileMode>

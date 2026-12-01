@@ -140,40 +140,6 @@ public final class TlsSupport {
         return out;
     }
 
-    /** JDK 默认信任库：和 JSSE 默认 TrustManager 的查找顺序一致。 */
-    public record TrustSource(String description, KeyStore store) {
-    }
-
-    /**
-     * 按 JSSE 的规则找到 JDK 默认信任库：-Djavax.net.ssl.trustStore 指定的文件，
-     * 否则 $JAVA_HOME/lib/security/jssecacerts（存在时），否则 $JAVA_HOME/lib/security/cacerts。
-     */
-    public static TrustSource jvmDefaultTrust() {
-        String prop = System.getProperty("javax.net.ssl.trustStore");
-        Path file;
-        if (prop != null && !prop.isBlank() && !"NONE".equals(prop)) {
-            file = Path.of(prop);
-        } else {
-            Path sec = Path.of(System.getProperty("java.home"), "lib", "security");
-            file = Files.exists(sec.resolve("jssecacerts")) ? sec.resolve("jssecacerts") : sec.resolve("cacerts");
-        }
-        String type = System.getProperty("javax.net.ssl.trustStoreType", KeyStore.getDefaultType());
-        String password = System.getProperty("javax.net.ssl.trustStorePassword");
-        KeyStore ks;
-        try {
-            ks = load(file.toString(), password == null ? "changeit" : password, type);
-        } catch (IllegalStateException e) {
-            ks = load(file.toString(), null, type);   // 不校验完整性，只读证书
-        }
-        int size;
-        try {
-            size = ks.size();
-        } catch (Exception e) {
-            size = -1;
-        }
-        return new TrustSource(file.toAbsolutePath() + " (" + size + " certificates)", ks);
-    }
-
     public static boolean isCa(X509Certificate cert) {
         return cert.getBasicConstraints() >= 0;
     }

@@ -26,25 +26,15 @@ relay:
     # 推荐只存令牌的 SHA-256：  echo -n '<token>' | sha256sum
     # 生成令牌：               openssl rand -hex 24
     callers:
-      # 统一安全看板：拉取各平台数据 + 发同步失败/高危问题的通知
+      # 统一安全看板：发同步失败/高危问题的通知
       - name: security-dashboard
         token-sha256: ${SECURITY_DASHBOARD_TOKEN_SHA256}
-        routes: [blackduck, coverity, contrast, sonarqube, jenkins]   # 可以用的转发路由（名字与 agent.yml 一致）
-        messages: true                                                # 能否发 Teams 消息
-      # 其他只发 Teams 告警的服务，每个服务一个令牌
+        messages: true      # 能否发 Teams 消息（默认 true；设为 false 可临时停用某个调用方）
+      # 其他发 Teams 告警的服务，每个服务一个令牌
       - name: alert-service
         token-sha256: ${ALERT_SERVICE_TOKEN_SHA256}
-        routes: []          # 不能使用转发
-        messages: true
       # - name: some-tool
       #   token: ${SOME_TOOL_TOKEN}    # 也可以直接写明文令牌（不推荐）
-      #   routes: ["*"]
-
-    proxy:
-      # 等 agent 返回响应头的最长时间（大文件 body 的传输时间不算在内）
-      response-timeout: 5m
-      # 开启 body URL 改写的路由，允许缓冲的最大 JSON 响应
-      rewrite-max-body: 32MB
 
     # Teams 消息队列（内存）。server 重启会丢失未送达的消息
     messages:

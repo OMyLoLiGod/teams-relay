@@ -3,7 +3,6 @@ package com.relay.server;
 import com.relay.tls.TlsProperties;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.util.unit.DataSize;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -15,7 +14,6 @@ public class ServerProperties {
 
     private AgentListener agentListener = new AgentListener();
     private List<Caller> callers = new ArrayList<>();
-    private Proxy proxy = new Proxy();
     private Messages messages = new Messages();
 
     /** 给 Mac agent 用的 mTLS WebSocket 监听端口（与对本机服务的 HTTP API 端口分开）。 */
@@ -37,22 +35,8 @@ public class ServerProperties {
         private String token;
         /** 令牌的 SHA-256（hex）：echo -n 'token' | sha256sum */
         private String tokenSha256;
-        /** 允许访问的转发路由名，"*" 表示全部。默认不允许任何转发。 */
-        private List<String> routes = new ArrayList<>();
         /** 是否允许发送 Teams 消息。 */
         private boolean messages = true;
-
-        public boolean allowsRoute(String route) {
-            return routes.contains("*") || routes.contains(route);
-        }
-    }
-
-    @Data
-    public static class Proxy {
-        /** 等待 agent 返回响应头的最长时间（之后的 body 传输不受此限制）。 */
-        private Duration responseTimeout = Duration.ofMinutes(5);
-        /** 开启 body URL 改写时，允许缓冲的最大响应体。 */
-        private DataSize rewriteMaxBody = DataSize.ofMegabytes(32);
     }
 
     /** 消息队列在内存中：server 重启会丢失未送达的消息。 */

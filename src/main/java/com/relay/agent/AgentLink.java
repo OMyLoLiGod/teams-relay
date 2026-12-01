@@ -1,6 +1,5 @@
 package com.relay.agent;
 
-import com.relay.agent.proxy.ProxyExecutor;
 import com.relay.agent.sink.MessageSink;
 import com.relay.protocol.Frame;
 import com.relay.protocol.FrameHeader;
@@ -51,7 +50,6 @@ public class AgentLink implements SmartLifecycle {
     private static final Duration STABLE_CONNECTION = Duration.ofSeconds(60);
 
     private final AgentProperties props;
-    private final ProxyExecutor proxy;
     private final MessageSink sink;
 
     /** 最近送达的消息 id，用于去重（ACK 丢失后 server 重发）。 */
@@ -147,7 +145,6 @@ public class AgentLink implements SmartLifecycle {
                 .setAgentVersion(version())));
         return conn.run(in, out, f -> onFrame(conn, f))
                 .doFinally(sig -> {
-                    proxy.cancelAll(conn);
                     if (current == conn) {
                         current = null;
                     }
@@ -174,11 +171,6 @@ public class AgentLink implements SmartLifecycle {
                 log.info("connected to server {} (protocol {})", props.getServerUrl(), h.getProtocol());
                 reportStatus();
             }
-            case REQ_START -> proxy.onRequestStart(conn, h);
-            case REQ_BODY -> proxy.onRequestBody(h.getId(), f.payload());
-            case REQ_END -> proxy.onRequestEnd(h.getId());
-            case CANCEL, ERROR -> proxy.onCancel(h.getId());
-            case WINDOW -> proxy.onWindow(h.getId(), h.getN());
             case MSG -> deliver(conn, h);
             default -> log.warn("unexpected frame from server: {}", f.type());
         }

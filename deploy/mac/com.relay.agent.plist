@@ -39,13 +39,6 @@
         <string>change-me</string>
         <key>TRUSTSTORE_PASSWORD</key>
         <string>change-me</string>
-        <!-- 只在 upstream-tls.enabled: true 且用自己的 truststore 时需要；用 JDK cacerts 时可以删掉 -->
-        <key>CORP_TRUST_PASSWORD</key>
-        <string>change-me</string>
-        <key>CONTRAST_AUTH_HEADER</key>
-        <string>change-me</string>
-        <key>CONTRAST_API_KEY</key>
-        <string>change-me</string>
     </dict>
 
     <key>RunAtLoad</key>

@@ -87,7 +87,6 @@ public class AgentHub {
 
     private void onClosed(AgentSession session) {
         String reason = Optional.ofNullable(session.connection().getCloseReason()).orElse("closed");
-        session.closeAllStreams("agent disconnected: " + reason);
         if (active.compareAndSet(session, null)) {
             log.warn("agent disconnected: {} ({})", session, reason);
             emit(new HubEvent.Disconnected(session));
